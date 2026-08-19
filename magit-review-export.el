@@ -13,7 +13,6 @@
 
 (require 'magit-review-core)
 (require 'magit-review-anchor)
-(require 'magit-review-render)
 
 (defcustom magit-review-export-include-legend t
   "Whether exports include a legend of the used comment types."
@@ -25,9 +24,7 @@
   (pcase (plist-get spec :kind)
     ('revision (format "commit %s"
                        (let ((rev (plist-get spec :rev)))
-                         (if (and rev (> (length rev) 10))
-                             (substring rev 0 10)
-                           rev))))
+                         (and rev (string-limit rev 10)))))
     ('range (plist-get spec :range))
     ('worktree "uncommitted changes")
     (_ "diff")))
@@ -69,11 +66,7 @@ result plist has the keys :repo :scope :summary :legend :groups
                     (or (eq (car spec) 'none)
                         (not (memq (car spec) used-types))))
                   magit-review-comment-types))
-         (viewed 0))
-    (maphash (lambda (_path entry)
-               (when (magit-review-file-entry-viewed entry)
-                 (cl-incf viewed)))
-             (magit-review-session-files session))
+         (viewed (magit-review-session-viewed-count session)))
     (list :repo (magit-review-session-repo session)
           :scope (magit-review--spec-description
                   (magit-review-session-spec session))
@@ -85,11 +78,14 @@ result plist has the keys :repo :scope :summary :legend :groups
                        :viewed viewed
                        :author user-login-name))))
 
+(defun magit-review-export--indent (text)
+  "Indent every line of TEXT by three spaces."
+  (replace-regexp-in-string "^" "   " text))
+
 (defun magit-review-export--comment-md (number comment &optional outdated)
   "Render COMMENT as markdown item NUMBER.
 Mark the position as outdated when OUTDATED is non-nil."
-  (let* ((type (magit-review-comment-type comment))
-         (label (nth 1 (magit-review-type-spec type)))
+  (let* ((label (magit-review-type-label (magit-review-comment-type comment)))
          (prefix (if (string-empty-p label)
                      ""
                    (format "**[%s]** " label)))
@@ -97,26 +93,24 @@ Mark the position as outdated when OUTDATED is non-nil."
          (line (magit-review-comment-line comment))
          (end-line (magit-review-comment-end-line comment))
          (side (magit-review-comment-side comment))
+         (suffix (if outdated ", position outdated" ""))
          (anchor
           (pcase (magit-review-comment-level comment)
-            ('file (format "`%s` (file-level%s)"
-                           file (if outdated ", position outdated" "")))
+            ('file (format "`%s` (file-level%s)" file suffix))
             (_ (format "`%s:%s` (%s%s)"
                        file
                        (if end-line (format "%d-%d" line end-line)
                          (format "%d" line))
                        (if (eq side 'old) "old" "new")
-                       (if outdated ", position outdated" "")))))
+                       suffix))))
          (contents (magit-review-comment-line-contents comment))
          (fence (and contents
                      (memq (magit-review-comment-level comment) '(line range))
                      (format "   ```\n%s\n   ```\n\n"
-                             (mapconcat (lambda (l) (concat "   " l))
-                                        contents "\n"))))
-         (body (mapconcat (lambda (l) (concat "   " l))
-                          (split-string (magit-review-comment-content comment)
-                                        "\n")
-                          "\n")))
+                             (magit-review-export--indent
+                              (string-join contents "\n")))))
+         (body (magit-review-export--indent
+                (magit-review-comment-content comment))))
     (format "%d. %s%s\n\n%s%s\n" number prefix anchor (or fence "") body)))
 
 (defun magit-review-export--markdown (collected)
@@ -138,7 +132,9 @@ Mark the position as outdated when OUTDATED is non-nil."
                 (plist-get collected :legend))
        (concat "## Comment types\n\n"
                (mapconcat (lambda (spec)
-                            (format "- **%s**: %s" (nth 1 spec) (nth 2 spec)))
+                            (format "- **%s**: %s"
+                                    (magit-review-type-label (car spec))
+                                    (magit-review-type-definition (car spec))))
                           (plist-get collected :legend)
                           "\n")
                "\n\n"))

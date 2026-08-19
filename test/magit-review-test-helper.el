@@ -76,22 +76,7 @@
 
 (defun magit-review-test--make-comment (anchor content &optional type)
   "Build a comment struct from ANCHOR with CONTENT and TYPE."
-  (magit-review-comment-create
-   :id (magit-review--comment-id)
-   :level (plist-get anchor :level)
-   :file (plist-get anchor :file)
-   :old-file (plist-get anchor :old-file)
-   :side (plist-get anchor :side)
-   :line (plist-get anchor :line)
-   :end-line (plist-get anchor :end-line)
-   :type (or type 'none)
-   :content content
-   :author "tester"
-   :created-at (magit-review--timestamp)
-   :updated-at (magit-review--timestamp)
-   :hunk-header (plist-get anchor :hunk-header)
-   :line-contents (plist-get anchor :line-contents)
-   :lifecycle 'local))
+  (magit-review-comment-from-anchor anchor content (or type 'none) "tester"))
 
 (provide 'magit-review-test-helper)
 ;;; magit-review-test-helper.el ends here

@@ -2,7 +2,7 @@
 
 ;; Author: Alexander Ragone
 ;; Version: 0.1.0
-;; Package-Requires: ((emacs "29.1") (magit "4.0") (transient "0.7") (compat "30"))
+;; Package-Requires: ((emacs "29.1") (magit "4.0") (transient "0.7"))
 ;; Keywords: git, tools, vc
 ;; Homepage: https://github.com/ragone/magit-review
 
@@ -52,29 +52,17 @@ When CREATE is non-nil, create a missing session."
          (spec (or (magit-review--diff-spec)
                    (user-error "Not a Magit diff buffer")))
          (key (magit-review--session-key toplevel spec))
-         (session (magit-review-session-load key)))
+         (session (magit-review-session-load key))
+         (oids (bound-and-true-p magit-buffer-diff-range-oids)))
     (cond
      (session
-      (let ((oids (and (boundp 'magit-buffer-diff-range-oids)
-                       magit-buffer-diff-range-oids)))
-        (when (and oids
-                   (not (equal oids (magit-review-session-range-oids session))))
-          (setf (magit-review-session-range-oids session) oids)
-          (magit-review--touch session)))
+      (when (and oids
+                 (not (equal oids (magit-review-session-range-oids session))))
+        (setf (magit-review-session-range-oids session) oids)
+        (magit-review--touch session))
       session)
      (create
-      (let ((session (magit-review-session-create
-                      :key key
-                      :repo (abbreviate-file-name toplevel)
-                      :spec spec
-                      :range-oids (and (boundp 'magit-buffer-diff-range-oids)
-                                       magit-buffer-diff-range-oids)
-                      :files (make-hash-table :test #'equal)
-                      :comments nil
-                      :created-at (magit-review--timestamp)
-                      :updated-at (magit-review--timestamp))))
-        (puthash key session magit-review--sessions)
-        session)))))
+      (magit-review-session-get-or-create toplevel spec oids)))))
 
 ;;;###autoload
 (define-minor-mode magit-review-mode
@@ -92,7 +80,7 @@ When CREATE is non-nil, create a missing session."
     (add-hook 'post-command-hook #'magit-review--post-command nil t)
     (add-hook 'window-configuration-change-hook
               #'magit-review--window-change nil t)
-    (magit-review--decorate))
+    (magit-review--refresh))
    (t
     (remove-hook 'pre-command-hook #'magit-review--pre-command t)
     (remove-hook 'post-command-hook #'magit-review--post-command t)
@@ -120,8 +108,7 @@ When CREATE is non-nil, create a missing session."
     (when-let* ((toplevel (magit-toplevel))
                 (spec (magit-review--diff-spec))
                 (key (magit-review--session-key toplevel spec)))
-      (when (or (gethash key magit-review--sessions)
-                (file-exists-p (magit-review--session-file key)))
+      (when (magit-review-session-exists-p key)
         (magit-review-mode 1)))))
 
 ;; Buffer-local diff variables are only set after the mode hook ran,
@@ -130,34 +117,34 @@ When CREATE is non-nil, create a missing session."
 
 ;;; Descriptions
 
+(defun magit-review--describe-location (level file line end-line side)
+  "Return a short description of a comment location.
+LEVEL, FILE, LINE, END-LINE, and SIDE are the anchor fields."
+  (pcase level
+    ('review "Review summary")
+    ('file (format "%s (file)" file))
+    (_ (format "%s:%s (%s)"
+               file
+               (if end-line
+                   (format "%d-%d" line end-line)
+                 (format "%d" line))
+               side))))
+
 (defun magit-review--anchor-description (anchor)
   "Return a short description of ANCHOR for the edit buffer."
-  (pcase (plist-get anchor :level)
-    ('review "Review summary")
-    ('file (format "%s (file)" (plist-get anchor :file)))
-    ('line (format "%s:%d (%s)"
-                   (plist-get anchor :file)
-                   (plist-get anchor :line)
-                   (plist-get anchor :side)))
-    ('range (format "%s:%d-%d (%s)"
-                    (plist-get anchor :file)
-                    (plist-get anchor :line)
-                    (plist-get anchor :end-line)
-                    (plist-get anchor :side)))))
+  (magit-review--describe-location (plist-get anchor :level)
+                                   (plist-get anchor :file)
+                                   (plist-get anchor :line)
+                                   (plist-get anchor :end-line)
+                                   (plist-get anchor :side)))
 
 (defun magit-review--comment-description (comment)
   "Return a short description of COMMENT."
-  (pcase (magit-review-comment-level comment)
-    ('review "Review summary")
-    ('file (format "%s (file)" (magit-review-comment-file comment)))
-    (_ (format "%s:%s (%s)"
-               (magit-review-comment-file comment)
-               (if (magit-review-comment-end-line comment)
-                   (format "%d-%d"
-                           (magit-review-comment-line comment)
-                           (magit-review-comment-end-line comment))
-                 (format "%d" (magit-review-comment-line comment)))
-               (magit-review-comment-side comment)))))
+  (magit-review--describe-location (magit-review-comment-level comment)
+                                   (magit-review-comment-file comment)
+                                   (magit-review-comment-line comment)
+                                   (magit-review-comment-end-line comment)
+                                   (magit-review-comment-side comment)))
 
 (defun magit-review--read-type (&optional default)
   "Read a comment type in the minibuffer; DEFAULT is preselected."
@@ -167,9 +154,8 @@ When CREATE is non-nil, create a missing session."
          (completion-extra-properties
           (list :annotation-function
                 (lambda (candidate)
-                  (when-let* ((spec (assq (intern candidate)
-                                          magit-review-comment-types)))
-                    (concat "  " (nth 2 spec))))))
+                  (concat "  " (magit-review-type-definition
+                                (intern candidate))))))
          (choice (completing-read
                   (format "Comment type (default %s): " (or default 'none))
                   candidates nil t nil nil
@@ -280,33 +266,16 @@ originating buffer."
   "Create a comment for ANCHOR via the edit buffer.
 With prefix ARG, read the type first."
   (let ((session (magit-review--ensure))
-        (type (if arg (magit-review--read-type) 'none))
-        (buffer (current-buffer)))
+        (type (if arg (magit-review--read-type) 'none)))
     (deactivate-mark)
     (magit-review--edit
      nil type (magit-review--anchor-description anchor)
      (lambda (content type)
        (magit-review-session-add-comment
         session
-        (magit-review-comment-create
-         :id (magit-review--comment-id)
-         :level (plist-get anchor :level)
-         :file (plist-get anchor :file)
-         :old-file (plist-get anchor :old-file)
-         :side (plist-get anchor :side)
-         :line (plist-get anchor :line)
-         :end-line (plist-get anchor :end-line)
-         :type type
-         :content content
-         :author user-login-name
-         :created-at (magit-review--timestamp)
-         :updated-at (magit-review--timestamp)
-         :hunk-header (plist-get anchor :hunk-header)
-         :line-contents (plist-get anchor :line-contents)
-         :lifecycle 'local))
-       (when (buffer-live-p buffer)
-         (with-current-buffer buffer
-           (magit-review--decorate)))
+        (magit-review-comment-from-anchor anchor content type
+                                          user-login-name))
+       (magit-review--decorate)
        (message "Added %s comment: %s"
                 (plist-get anchor :level)
                 (magit-review--anchor-description anchor))))))
@@ -361,8 +330,7 @@ With prefix ARG, choose the comment type first."
   "Edit the comment at point."
   (interactive)
   (let* ((session (magit-review--ensure))
-         (comment (magit-review--comment-at-point-or-read session))
-         (buffer (current-buffer)))
+         (comment (magit-review--comment-at-point-or-read session)))
     (magit-review--edit
      (magit-review-comment-content comment)
      (magit-review-comment-type comment)
@@ -373,9 +341,7 @@ With prefix ARG, choose the comment type first."
        (setf (magit-review-comment-updated-at comment)
              (magit-review--timestamp))
        (magit-review--touch session)
-       (when (buffer-live-p buffer)
-         (with-current-buffer buffer
-           (magit-review--decorate)))))))
+       (magit-review--decorate)))))
 
 ;;;###autoload
 (defun magit-review-delete-comment ()
@@ -495,44 +461,32 @@ With prefix ARG, choose the comment type first."
 (defun magit-review-list-refresh ()
   "Rebuild the comments list buffer."
   (interactive)
-  (let* ((session magit-review--list-session)
-         (diff-buffer magit-review--list-diff-buffer)
-         (locate (lambda (comment)
-                   (and (buffer-live-p diff-buffer)
-                        (with-current-buffer diff-buffer
-                          (magit-review-locate-comment comment)))))
-         (comments (cl-remove-if (lambda (comment)
-                                   (eq (magit-review-comment-level comment)
-                                       'review))
-                                 (magit-review-session-comments session)))
-         (orphans (cl-remove-if locate comments))
-         (anchored (cl-set-difference comments orphans))
-         (files (sort (delete-dups (mapcar #'magit-review-comment-file
-                                           anchored))
-                      #'string<))
+  (let* ((diff-buffer magit-review--list-diff-buffer)
+         (collected (magit-review-export--collect
+                     magit-review--list-session
+                     (lambda (comment)
+                       (not (and (buffer-live-p diff-buffer)
+                                 (with-current-buffer diff-buffer
+                                   (magit-review-locate-comment comment)))))))
          (inhibit-read-only t))
     (erase-buffer)
     (magit-insert-section (review-list)
       (magit-insert-heading
         (format "Review: %s (%s)"
-                (magit-review-session-repo session)
-                (magit-review--spec-description
-                 (magit-review-session-spec session))))
+                (plist-get collected :repo)
+                (plist-get collected :scope)))
       (insert "\n")
-      (when-let* ((notes (magit-review-session-notes session)))
+      (when-let* ((notes (plist-get collected :summary)))
         (magit-insert-section (review-summary)
           (magit-insert-heading "Summary")
           (insert notes "\n\n")))
-      (dolist (file files)
+      (pcase-dolist (`(,file . ,comments) (plist-get collected :groups))
         (magit-insert-section (review-file file)
           (magit-insert-heading (propertize file 'face 'magit-filename))
-          (dolist (comment (cl-remove-if-not
-                            (lambda (c)
-                              (equal (magit-review-comment-file c) file))
-                            anchored))
+          (dolist (comment comments)
             (magit-review--list-insert-comment comment))
           (insert "\n")))
-      (when orphans
+      (when-let* ((orphans (plist-get collected :orphans)))
         (magit-insert-section (review-orphans)
           (magit-insert-heading "Orphaned (position outdated)")
           (dolist (comment orphans)
@@ -542,13 +496,13 @@ With prefix ARG, choose the comment type first."
 (defun magit-review--list-insert-comment (comment)
   "Insert a section for COMMENT into the list buffer."
   (magit-insert-section (review-comment comment)
-    (let* ((spec (magit-review-type-spec (magit-review-comment-type comment)))
-           (label (nth 1 spec)))
+    (let* ((type (magit-review-comment-type comment))
+           (label (magit-review-type-label type)))
       (magit-insert-heading
         (concat "  "
                 (unless (string-empty-p label)
                   (concat (propertize (format "[%s]" label)
-                                      'face (nth 3 spec))
+                                      'face (magit-review-type-face type))
                           " "))
                 (magit-review--comment-description comment)))
       (dolist (line (split-string (magit-review-comment-content comment)
@@ -602,19 +556,15 @@ With prefix ARG, choose the comment type first."
   "Return `tabulated-list-entries' for all stored sessions."
   (mapcar
    (lambda (session)
-     (let ((viewed 0))
-       (maphash (lambda (_path entry)
-                  (when (magit-review-file-entry-viewed entry)
-                    (cl-incf viewed)))
-                (magit-review-session-files session))
-       (list (magit-review-session-key session)
-             (vector (or (magit-review-session-repo session) "?")
-                     (magit-review--spec-description
-                      (magit-review-session-spec session))
-                     (number-to-string
-                      (length (magit-review-session-comments session)))
-                     (number-to-string viewed)
-                     (or (magit-review-session-updated-at session) "")))))
+     (list (magit-review-session-key session)
+           (vector (or (magit-review-session-repo session) "?")
+                   (magit-review--spec-description
+                    (magit-review-session-spec session))
+                   (number-to-string
+                    (length (magit-review-session-comments session)))
+                   (number-to-string
+                    (magit-review-session-viewed-count session))
+                   (or (magit-review-session-updated-at session) ""))))
    (magit-review--all-sessions)))
 
 ;;;###autoload
@@ -668,16 +618,11 @@ With prefix ARG, choose the comment type first."
     (with-current-buffer buffer
       (if-let* ((session (and (magit-review--buffer-supported-p)
                               magit-review--session)))
-          (let ((viewed 0))
-            (maphash (lambda (_path entry)
-                       (when (magit-review-file-entry-viewed entry)
-                         (cl-incf viewed)))
-                     (magit-review-session-files session))
-            (format "Review: %s (%d comments, %d files viewed)"
-                    (magit-review--spec-description
-                     (magit-review-session-spec session))
-                    (length (magit-review-session-comments session))
-                    viewed))
+          (format "Review: %s (%d comments, %d files viewed)"
+                  (magit-review--spec-description
+                   (magit-review-session-spec session))
+                  (length (magit-review-session-comments session))
+                  (magit-review-session-viewed-count session))
         "Review"))))
 
 ;;;###autoload (autoload 'magit-review-dispatch "magit-review" nil t)

@@ -122,6 +122,18 @@ Fall back to a generic entry when TYPE is not configured."
   (or (assq (or type 'none) magit-review-comment-types)
       (list type (symbol-name type) "" 'magit-review-type-none)))
 
+(defun magit-review-type-label (type)
+  "Return the label string for comment TYPE."
+  (nth 1 (magit-review-type-spec type)))
+
+(defun magit-review-type-definition (type)
+  "Return the definition string for comment TYPE."
+  (nth 2 (magit-review-type-spec type)))
+
+(defun magit-review-type-face (type)
+  "Return the face for comment TYPE."
+  (nth 3 (magit-review-type-spec type)))
+
 ;;; Structs
 
 (cl-defstruct (magit-review-session
@@ -172,6 +184,27 @@ Fall back to a generic entry when TYPE is not configured."
   "Return a new unique comment id."
   (format "%08x-%04x" (floor (float-time)) (random 65536)))
 
+(defun magit-review-comment-from-anchor (anchor content type author)
+  "Build a comment struct from the ANCHOR plist.
+CONTENT, TYPE, and AUTHOR fill the corresponding slots."
+  (let ((now (magit-review--timestamp)))
+    (magit-review-comment-create
+     :id (magit-review--comment-id)
+     :level (plist-get anchor :level)
+     :file (plist-get anchor :file)
+     :old-file (plist-get anchor :old-file)
+     :side (plist-get anchor :side)
+     :line (plist-get anchor :line)
+     :end-line (plist-get anchor :end-line)
+     :type type
+     :content content
+     :author author
+     :created-at now
+     :updated-at now
+     :hunk-header (plist-get anchor :hunk-header)
+     :line-contents (plist-get anchor :line-contents)
+     :lifecycle 'local)))
+
 ;;; Session keying
 
 (defun magit-review--buffer-supported-p ()
@@ -205,6 +238,9 @@ one session covers the uncommitted work of a repository."
 
 (defvar magit-review--sessions (make-hash-table :test #'equal)
   "Cache of loaded sessions, keyed by session key.")
+
+(defvar-local magit-review--session nil
+  "The review session attached to this diff buffer, or nil.")
 
 (defvar magit-review--save-timer nil)
 
@@ -352,6 +388,29 @@ one session covers the uncommitted work of a repository."
     (rename-file temp file t))
   (setf (magit-review-session-dirty-p session) nil))
 
+(defun magit-review-session-exists-p (key)
+  "Return non-nil when a session with KEY is cached or stored."
+  (or (gethash key magit-review--sessions)
+      (file-exists-p (magit-review--session-file key))))
+
+(defun magit-review-session-get-or-create (toplevel spec &optional range-oids)
+  "Return the session for TOPLEVEL and SPEC, creating it if needed.
+RANGE-OIDS seeds the metadata slot of a newly created session."
+  (let ((key (magit-review--session-key toplevel spec)))
+    (or (magit-review-session-load key)
+        (let ((now (magit-review--timestamp)))
+          (puthash key
+                   (magit-review-session-create
+                    :key key
+                    :repo (abbreviate-file-name toplevel)
+                    :spec spec
+                    :range-oids range-oids
+                    :files (make-hash-table :test #'equal)
+                    :comments nil
+                    :created-at now
+                    :updated-at now)
+                   magit-review--sessions)))))
+
 (defun magit-review-session-delete (session)
   "Delete SESSION from disk and from the cache."
   (let ((key (magit-review-session-key session)))
@@ -428,6 +487,15 @@ When CREATE is non-nil, create a missing entry."
   (cl-remove-if-not (lambda (comment)
                       (equal (magit-review-comment-file comment) path))
                     (magit-review-session-comments session)))
+
+(defun magit-review-session-viewed-count (session)
+  "Return the number of files marked viewed in SESSION."
+  (let ((count 0))
+    (maphash (lambda (_path entry)
+               (when (magit-review-file-entry-viewed entry)
+                 (cl-incf count)))
+             (magit-review-session-files session))
+    count))
 
 (provide 'magit-review-core)
 ;;; magit-review-core.el ends here

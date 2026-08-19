@@ -14,9 +14,6 @@
 (require 'magit-review-core)
 (require 'magit-review-anchor)
 
-(defvar-local magit-review--session nil
-  "The review session attached to this diff buffer, or nil.")
-
 (defvar magit-review--decorating nil
   "Non-nil while `magit-review--decorate' runs, to prevent re-entry.")
 
@@ -44,11 +41,13 @@
       (delete-overlay overlay))))
 
 (defun magit-review--decorate ()
-  "Re-apply all review overlays in the current buffer."
+  "Re-apply all review overlays in the current buffer.
+This is a pure redraw; reconciling the session with the diff
+happens in `magit-review--refresh'."
   (unless magit-review--decorating
-    (let ((magit-review--decorating t))
+    (let ((magit-review--decorating t)
+          (magit-review--file-sections-cache (magit-review--file-sections)))
       (magit-review--clear)
-      (magit-review--sync-worktree-session)
       (when-let ((session magit-review--session))
         (setq magit-review--decorated-width (magit-review--fill-width))
         (magit-review--decorate-summary session)
@@ -91,33 +90,30 @@
 
 (defun magit-review--commit-session (toplevel oid)
   "Return the session for commit OID in TOPLEVEL, creating it if needed."
-  (let* ((spec (list :kind 'revision :rev oid))
-         (key (magit-review--session-key toplevel spec)))
-    (or (magit-review-session-load key)
-        (let ((session (magit-review-session-create
-                        :key key
-                        :repo (abbreviate-file-name toplevel)
-                        :spec spec
-                        :files (make-hash-table :test #'equal)
-                        :comments nil
-                        :created-at (magit-review--timestamp)
-                        :updated-at (magit-review--timestamp))))
-          (puthash key session magit-review--sessions)
-          session))))
+  (magit-review-session-get-or-create toplevel (list :kind 'revision :rev oid)))
 
-(defun magit-review--comment-in-commit-p (comment rev)
-  "Return non-nil if COMMENT's change is part of commit REV."
-  (when-let* ((file (magit-review-comment-file comment)))
-    (if (eq (magit-review-comment-level comment) 'file)
-        (and (member file (magit-git-items "diff-tree" "--no-commit-id"
-                                           "--name-only" "-z" "-r" rev))
-             t)
-      (when-let* ((expected (car (magit-review-comment-line-contents
-                                  comment))))
-        (with-temp-buffer
-          (magit-git-insert "show" "--format=" rev "--" file)
-          (goto-char (point-min))
-          (and (search-forward (concat "\n" expected "\n") nil t) t))))))
+(defun magit-review--commit-membership-fn (rev)
+  "Return a predicate telling whether a comment's change is in REV.
+The predicate runs git once for the commit's file list and once
+per distinct file, no matter how many comments it is asked about."
+  (let ((files (magit-git-items "diff-tree" "--no-commit-id"
+                                "--name-only" "-z" "-r" rev))
+        (shown (make-hash-table :test #'equal)))
+    (lambda (comment)
+      (when-let* ((file (magit-review-comment-file comment)))
+        (if (eq (magit-review-comment-level comment) 'file)
+            (and (member file files) t)
+          (when-let* ((expected (car (magit-review-comment-line-contents
+                                      comment))))
+            (let ((content (or (gethash file shown)
+                               (puthash file
+                                        (with-temp-buffer
+                                          (magit-git-insert
+                                           "show" "--format=" rev "--" file)
+                                          (buffer-string))
+                                        shown))))
+              (and (string-search (concat "\n" expected "\n") content)
+                   t))))))))
 
 (defun magit-review--sync-worktree-session ()
   "Reconcile a worktree session with the current diff.
@@ -137,8 +133,7 @@ the worktree session when everything moved away."
                   (toplevel (magit-toplevel))
                   (oid (magit-rev-verify "HEAD")))
         (let* ((move (cl-remove-if-not
-                      (lambda (comment)
-                        (magit-review--comment-in-commit-p comment oid))
+                      (magit-review--commit-membership-fn oid)
                       unresolved))
                (drop (cl-set-difference unresolved move))
                (target nil))
@@ -175,14 +170,16 @@ the worktree session when everything moved away."
                    (string-join
                     (delq nil
                           (list (and move
-                                     (format "moved %d comment%s to %s"
+                                     (format "moved %d %s to %s"
                                              (length move)
-                                             (if (= (length move) 1) "" "s")
+                                             (ngettext "comment" "comments"
+                                                       (length move))
                                              (magit-rev-abbrev oid)))
                                 (and drop
-                                     (format "discarded %d stale comment%s"
+                                     (format "discarded %d stale %s"
                                              (length drop)
-                                             (if (= (length drop) 1) "" "s")))))
+                                             (ngettext "comment" "comments"
+                                                       (length drop))))))
                     ", ")))))))
 
 ;;; Comment cards
@@ -226,7 +223,9 @@ Keep intentional short lines and blank lines unchanged."
                (magit-review--card-line accent-face content))
              (cons header
                    (split-string
-                    (magit-review--wrap body (magit-review--fill-width))
+                    (magit-review--wrap body
+                                        (or magit-review--decorated-width
+                                            (magit-review--fill-width)))
                     "\n"))
              "\n"))
 
@@ -262,26 +261,32 @@ follow in the forge header style."
          (entry (magit-review-session-file-entry session path))
          (count (length (magit-review-session-file-comments session path))))
     (when (or entry (> count 0))
-      (let* ((viewed (and entry (magit-review-file-entry-viewed entry)))
-             (current-hash (and viewed (magit-review-file-hash file-section)))
+      (let* ((washed (and entry (not (oref file-section washer))))
+             (hunks (and washed (magit-review--hunk-sections file-section)))
+             (hunk-hashes (mapcar #'magit-review-hunk-hash hunks))
+             (viewed (and entry (magit-review-file-entry-viewed entry)))
+             (current-hash (and viewed washed
+                                (magit-review-file-hash file-section
+                                                        hunk-hashes)))
              (stale (and viewed current-hash
                          (not (equal current-hash
                                      (magit-review-file-entry-hash entry)))))
              (parts (delq nil
                           (list (and (> count 0)
-                                     (format "%d comment%s" count
-                                             (if (= count 1) "" "s")))
+                                     (format "%d %s" count
+                                             (ngettext "comment" "comments"
+                                                       count)))
                                 (cond ((and viewed stale) "viewed (stale)")
                                       (viewed "viewed"))))))
         (when parts
           (magit-review--heading-annotation
            file-section
-           (format "  [%s]" (string-join parts " · ")))))
-      (when (and entry (not (oref file-section washer)))
-        (dolist (hunk (magit-review--hunk-sections file-section))
-          (when (member (magit-review-hunk-hash hunk)
-                        (magit-review-file-entry-viewed-hunks entry))
-            (magit-review--heading-annotation hunk "  ✓ viewed")))))))
+           (format "  [%s]" (string-join parts " · "))))
+        (cl-mapc (lambda (hunk hash)
+                   (when (member hash
+                                 (magit-review-file-entry-viewed-hunks entry))
+                     (magit-review--heading-annotation hunk "  ✓ viewed")))
+                 hunks hunk-hashes)))))
 
 (defun magit-review--heading-annotation (section text)
   "Append TEXT to the heading line of SECTION as an overlay."
@@ -330,17 +335,17 @@ ITEMS is a list of (COMMENT . STATE) conses."
         (overlay-put overlay 'before-string
                      (propertize "!" 'display
                                  `(left-fringe magit-review-fringe-bitmap
-                                               ,(nth 3 (magit-review-type-spec
-                                                        (magit-review-comment-type
-                                                         (caar items)))))))
+                                               ,(magit-review-type-face
+                                                 (magit-review-comment-type
+                                                  (caar items))))))
       (overlay-put overlay 'face 'magit-review-commented-line))
     overlay))
 
 (defun magit-review--format-comment (comment state)
   "Return the display card for COMMENT with location STATE."
-  (let* ((spec (magit-review-type-spec (magit-review-comment-type comment)))
-         (label (nth 1 spec))
-         (face (nth 3 spec))
+  (let* ((type (magit-review-comment-type comment))
+         (label (magit-review-type-label type))
+         (face (magit-review-type-face type))
          (date (concat (magit-review--age
                         (magit-review-comment-created-at comment))
                        (pcase state
@@ -358,23 +363,20 @@ ITEMS is a list of (COMMENT . STATE) conses."
 
 ;;; Lifecycle
 
-(defun magit-review--refresh-hook ()
-  "Re-apply review overlays after Magit rebuilt this buffer."
+(defun magit-review--refresh (&rest _)
+  "Reconcile the session and re-apply review overlays.
+Runs after Magit rebuilt this buffer and after a section was
+washed lazily."
   (when (and (bound-and-true-p magit-review-mode)
              magit-review--session
              (magit-review--buffer-supported-p))
-    (magit-review--decorate)))
+    (let ((magit-review--file-sections-cache (magit-review--file-sections)))
+      (magit-review--sync-worktree-session)
+      (magit-review--decorate))))
 
-(add-hook 'magit-refresh-buffer-hook #'magit-review--refresh-hook)
+(add-hook 'magit-refresh-buffer-hook #'magit-review--refresh)
 
-(defun magit-review--after-wash (&rest _)
-  "Re-apply review overlays after a section was washed lazily."
-  (when (and (bound-and-true-p magit-review-mode)
-             magit-review--session
-             (magit-review--buffer-supported-p))
-    (magit-review--decorate)))
-
-(advice-add 'magit-section--opportunistic-wash :after #'magit-review--after-wash)
+(advice-add 'magit-section--opportunistic-wash :after #'magit-review--refresh)
 
 ;;; Motion over comment blocks
 ;;
@@ -386,20 +388,22 @@ ITEMS is a list of (COMMENT . STATE) conses."
 
 (defvar-local magit-review--pre-command-line nil)
 
-(defconst magit-review--down-commands
+(defcustom magit-review-down-commands
   '(next-line evil-next-line evil-next-visual-line)
-  "Down-motion commands that can get stuck on a comment block.")
+  "Down-motion commands that can get stuck on a comment block."
+  :group 'magit-review
+  :type '(repeat function))
 
 (defun magit-review--pre-command ()
   "Record the current line before a down-motion command."
   (setq magit-review--pre-command-line
-        (and (memq this-command magit-review--down-commands)
+        (and (memq this-command magit-review-down-commands)
              (line-beginning-position))))
 
 (defun magit-review--post-command ()
   "Cross a comment block when a down-motion command got stuck on it."
   (when (and magit-review--pre-command-line
-             (memq this-command magit-review--down-commands)
+             (memq this-command magit-review-down-commands)
              (eq (line-beginning-position) magit-review--pre-command-line)
              (not (eobp))
              (magit-review--comment-block-end-p (line-end-position)))

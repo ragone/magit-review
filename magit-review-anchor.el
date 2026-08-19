@@ -15,25 +15,23 @@
 
 ;;; Section helpers
 
-(defun magit-review--map-sections (fn &optional section)
-  "Call FN on SECTION and all of its descendants.
-SECTION defaults to `magit-root-section'."
-  (let ((section (or section magit-root-section)))
-    (funcall fn section)
-    (dolist (child (oref section children))
-      (magit-review--map-sections fn child))))
+(defvar magit-review--file-sections-cache nil
+  "When non-nil, the precomputed result of `magit-review--file-sections'.
+Bound around a decoration pass so that per-comment lookups reuse
+one section-tree walk.")
 
 (defun magit-review--file-sections ()
   "Return all diff file sections in the current buffer, in order.
 Exclude the file sections that make up a diffstat, which have no
 hunk children."
-  (let (result)
-    (magit-review--map-sections
-     (lambda (section)
-       (when (and (magit-section-match 'file section)
-                  (not (magit-section-match [file diffstat] section)))
-         (push section result))))
-    (nreverse result)))
+  (or magit-review--file-sections-cache
+      (let (result)
+        (magit-map-sections
+         (lambda (section)
+           (when (and (magit-section-match 'file section)
+                      (not (magit-section-match [file diffstat] section)))
+             (push section result))))
+        (nreverse result))))
 
 (defun magit-review--file-section-candidates (file &optional old-file)
   "Return all file sections matching FILE, in buffer order.
@@ -213,25 +211,34 @@ buffer positions the anchor covers."
                        (< line (+ start count)))))
               (magit-review--hunk-sections file-section)))
 
-(defun magit-review--hunk-line-pos (hunk side line)
-  "Return the position of LINE (SIDE coordinates) in HUNK, or nil.
-The returned position is the beginning of the buffer line."
+(defun magit-review--map-hunk-lines (hunk side fn)
+  "Call FN on each line of HUNK counted in SIDE's file coordinates.
+FN is called with the position of the beginning of the buffer
+line and the line number, with point at that position.  Lines
+that belong only to the other side and \\=`\\ No newline' markers
+are skipped.  Stop and return FN's value as soon as it is
+non-nil; return nil otherwise."
   (when (oref hunk content)
     (save-excursion
       (goto-char (oref hunk content))
-      (let ((n (car (if (eq side 'old)
-                        (oref hunk from-range)
-                      (oref hunk to-range))))
-            (skip (if (eq side 'old) ?+ ?-))
-            (end (oref hunk end)))
-        (catch 'found
-          (while (< (point) end)
-            (unless (memq (char-after) (list skip ?\\))
-              (when (= n line)
-                (throw 'found (point)))
-              (cl-incf n))
-            (forward-line 1))
-          nil)))))
+      (let ((line (car (if (eq side 'old)
+                           (oref hunk from-range)
+                         (oref hunk to-range))))
+            (skip (list (if (eq side 'old) ?+ ?-) ?\\))
+            (end (oref hunk end))
+            result)
+        (while (and (not result) (< (point) end))
+          (unless (memq (char-after) skip)
+            (setq result (funcall fn (point) line))
+            (cl-incf line))
+          (forward-line 1))
+        result))))
+
+(defun magit-review--hunk-line-pos (hunk side line)
+  "Return the position of LINE (SIDE coordinates) in HUNK, or nil.
+The returned position is the beginning of the buffer line."
+  (magit-review--map-hunk-lines
+   hunk side (lambda (pos n) (and (= n line) pos))))
 
 (defun magit-review-locate-comment (comment)
   "Locate COMMENT in the current buffer.
@@ -303,32 +310,24 @@ location plist with state `ok'."
   (when-let* ((expected (car (magit-review-comment-line-contents comment)))
               (target (magit-review-comment-line comment)))
     (let* ((side (magit-review-comment-side comment))
-           (skip (if (eq side 'old) ?+ ?-))
            (span (if (magit-review-comment-end-line comment)
                      (- (magit-review-comment-end-line comment)
                         (magit-review-comment-line comment))
                    0))
            best best-hunk best-distance)
       (dolist (hunk (magit-review--hunk-sections file-section))
-        (when (oref hunk content)
-          (save-excursion
-            (goto-char (oref hunk content))
-            (let ((n (car (if (eq side 'old)
-                              (oref hunk from-range)
-                            (oref hunk to-range))))
-                  (end (oref hunk end)))
-              (while (< (point) end)
-                (unless (memq (char-after) (list skip ?\\))
-                  (when (and (equal (buffer-substring-no-properties
-                                     (point) (line-end-position))
-                                    expected)
-                             (or (null best-distance)
-                                 (< (abs (- n target)) best-distance)))
-                    (setq best (cons (point) n)
-                          best-hunk hunk
-                          best-distance (abs (- n target))))
-                  (cl-incf n))
-                (forward-line 1))))))
+        (magit-review--map-hunk-lines
+         hunk side
+         (lambda (pos n)
+           (when (and (equal (buffer-substring-no-properties
+                              pos (line-end-position))
+                             expected)
+                      (or (null best-distance)
+                          (< (abs (- n target)) best-distance)))
+             (setq best (cons pos n)
+                   best-hunk hunk
+                   best-distance (abs (- n target))))
+           nil)))
       (when best
         (let* ((beg (car best))
                (new-line (cdr best))
@@ -344,7 +343,7 @@ location plist with state `ok'."
           (when (magit-review-comment-end-line comment)
             (setf (magit-review-comment-end-line comment)
                   (+ new-line span)))
-          (when (bound-and-true-p magit-review--session)
+          (when magit-review--session
             (magit-review--touch magit-review--session))
           (list :beg beg :end end :state 'ok))))))
 
@@ -356,14 +355,18 @@ location plist with state `ok'."
                (buffer-substring-no-properties (oref hunk start)
                                                (oref hunk end))))
 
-(defun magit-review-file-hash (file-section)
+(defun magit-review-file-hash (file-section &optional hunk-hashes)
   "Return the sha1 of FILE-SECTION's diff content.
-Return nil when the section body is not washed yet."
+Return nil when the section body is not washed yet.  HUNK-HASHES,
+when given, are the precomputed `magit-review-hunk-hash' values
+of the section's hunks."
   (unless (oref file-section washer)
     (secure-hash 'sha1
-                 (mapconcat #'magit-review-hunk-hash
-                            (magit-review--hunk-sections file-section)
-                            ""))))
+                 (apply #'concat
+                        (or hunk-hashes
+                            (mapcar #'magit-review-hunk-hash
+                                    (magit-review--hunk-sections
+                                     file-section)))))))
 
 (provide 'magit-review-anchor)
 ;;; magit-review-anchor.el ends here
