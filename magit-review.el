@@ -2,7 +2,7 @@
 
 ;; Author: Alexander Ragone
 ;; Version: 0.1.0
-;; Package-Requires: ((emacs "29.1") (magit "4.0") (transient "0.7"))
+;; Package-Requires: ((emacs "29.1") (magit "4.4") (transient "0.7"))
 ;; Keywords: git, tools, vc
 ;; Homepage: https://github.com/ragone/magit-review
 

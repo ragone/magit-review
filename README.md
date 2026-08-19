@@ -45,7 +45,7 @@ unchanged.
 
 ## Installation
 
-magit-review is not yet on MELPA. It requires Emacs 29.1, Magit 4.0, and
+magit-review is not yet on MELPA. It requires Emacs 29.1, Magit 4.4, and
 Transient 0.7 or later.
 
 Install directly from the repository with `package-vc-install`:
