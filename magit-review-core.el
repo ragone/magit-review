@@ -93,6 +93,24 @@ session is never created automatically."
   "Face for review annotations on file and hunk headings."
   :group 'magit-review)
 
+(defface magit-review-author
+  '((t :inherit bold))
+  "Face for the author in a comment header."
+  :group 'magit-review)
+
+(defface magit-review-date
+  '((t :inherit (italic shadow)))
+  "Face for the date and status markers in a comment header."
+  :group 'magit-review)
+
+(defface magit-review-badge
+  '((((supports (:box t))) :box (:line-width (-1 . -1)))
+    (t :inverse-video t))
+  "Face layered over a comment-type label to draw it as a badge.
+The negative box line width keeps the line height unchanged.  On
+displays without box support the badge uses inverse video."
+  :group 'magit-review)
+
 (defface magit-review-commented-line
   '((t :inherit magit-diff-context-highlight))
   "Face used to mark commented lines on terminal displays."

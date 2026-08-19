@@ -90,10 +90,14 @@ When CREATE is non-nil, create a missing session."
     (add-hook 'kill-buffer-hook #'magit-review--flush-saves nil t)
     (add-hook 'pre-command-hook #'magit-review--pre-command nil t)
     (add-hook 'post-command-hook #'magit-review--post-command nil t)
+    (add-hook 'window-configuration-change-hook
+              #'magit-review--window-change nil t)
     (magit-review--decorate))
    (t
     (remove-hook 'pre-command-hook #'magit-review--pre-command t)
     (remove-hook 'post-command-hook #'magit-review--post-command t)
+    (remove-hook 'window-configuration-change-hook
+                 #'magit-review--window-change t)
     (magit-review--flush-saves)
     (magit-review--clear)
     (setq magit-review--session nil))))

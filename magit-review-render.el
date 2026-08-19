@@ -20,6 +20,9 @@
 (defvar magit-review--decorating nil
   "Non-nil while `magit-review--decorate' runs, to prevent re-entry.")
 
+(defvar-local magit-review--decorated-width nil
+  "The fill width used by the last decoration pass.")
+
 (when (fboundp 'define-fringe-bitmap)
   (ignore-errors
     (define-fringe-bitmap 'magit-review-fringe-bitmap
@@ -46,10 +49,19 @@
     (let ((magit-review--decorating t))
       (magit-review--clear)
       (when-let ((session magit-review--session))
+        (setq magit-review--decorated-width (magit-review--fill-width))
         (magit-review--decorate-summary session)
         (dolist (file-section (magit-review--file-sections))
           (magit-review--decorate-file session file-section))
         (magit-review--decorate-comments session)))))
+
+(defun magit-review--window-change ()
+  "Re-wrap the comment cards when the window width changed."
+  (when (and (bound-and-true-p magit-review-mode)
+             magit-review--session
+             (not (eql (magit-review--fill-width)
+                       magit-review--decorated-width)))
+    (magit-review--decorate)))
 
 (defun magit-review--decorate-summary (session)
   "Show SESSION's review summary above the first file section."
@@ -58,17 +70,87 @@
     (unless (string-empty-p notes)
       (let ((overlay (make-overlay (oref first-file start)
                                    (oref first-file start)))
-            (block (concat "    ┌─ review summary\n"
-                           (mapconcat (lambda (line) (concat "    │ " line))
-                                      (split-string notes "\n")
-                                      "\n")
-                           "\n    └─\n")))
-        (add-face-text-property 0 (length block)
-                                'magit-review-comment 'append block)
+            (block (concat
+                    (magit-review--card
+                     'magit-review-heading-annotation
+                     (magit-review--card-header "summary" nil nil nil)
+                     notes)
+                    "\n")))
         (overlay-put overlay 'magit-review t)
         (overlay-put overlay 'magit-review-summary t)
         (overlay-put overlay 'priority 6)
         (overlay-put overlay 'before-string block)))))
+
+;;; Comment cards
+;;
+;; A comment renders as a card: every line starts with a colored
+;; accent bar and ends with a stretch glyph that paints the
+;; background band to the window edge.  The band comes from the
+;; stretch glyphs, not from :extend, so it also covers the last
+;; line of the block reliably.  The body is hard-wrapped at render
+;; time because overlay-string lines truncate under `truncate-lines'.
+
+(defun magit-review--fill-width ()
+  "Return the width at which comment bodies are wrapped."
+  (let ((window (get-buffer-window nil t)))
+    (max 40 (min (- (if window (window-body-width window) fill-column) 6)
+                 fill-column))))
+
+(defun magit-review--wrap (text width)
+  "Wrap the long lines of TEXT at WIDTH.
+Keep intentional short lines and blank lines unchanged."
+  (mapconcat (lambda (line)
+               (if (> (length line) width)
+                   (string-fill line width)
+                 line))
+             (split-string text "\n")
+             "\n"))
+
+(defun magit-review--card-line (accent-face content)
+  "Return one card line with an ACCENT-FACE bar and CONTENT."
+  (let ((line (concat
+               (propertize (if (char-displayable-p ?▎) "▎ " "| ")
+                           'face accent-face)
+               content
+               (propertize " " 'display '(space :align-to (- right 1))))))
+    (add-face-text-property 0 (length line) 'magit-review-comment 'append line)
+    line))
+
+(defun magit-review--card (accent-face header body)
+  "Return a full card with ACCENT-FACE, a HEADER line, and BODY text."
+  (mapconcat (lambda (content)
+               (magit-review--card-line accent-face content))
+             (cons header
+                   (split-string
+                    (magit-review--wrap body (magit-review--fill-width))
+                    "\n"))
+             "\n"))
+
+(defun magit-review--card-header (label label-face author date)
+  "Return the header content of a card.
+LABEL is badged in LABEL-FACE when non-empty; AUTHOR and DATE
+follow in the forge header style."
+  (concat
+   (unless (string-empty-p label)
+     (concat (propertize (concat " " (upcase label) " ")
+                         'face (if label-face
+                                   (list label-face 'magit-review-badge)
+                                 'magit-review-badge))
+             "  "))
+   (when author
+     (propertize author 'face 'magit-review-author))
+   (when date
+     (propertize (concat (if author " · " "") date)
+                 'face 'magit-review-date))))
+
+(defun magit-review--age (timestamp)
+  "Return TIMESTAMP as a relative age like \"3 days ago\"."
+  (condition-case nil
+      (apply #'format "%s %s ago"
+             (magit--age (float-time (date-to-time timestamp))))
+    (error (if (and timestamp (>= (length timestamp) 10))
+               (substring timestamp 0 10)
+             ""))))
 
 (defun magit-review--decorate-file (session file-section)
   "Annotate the headings of FILE-SECTION with SESSION data."
@@ -135,7 +217,7 @@ ITEMS is a list of (COMMENT . STATE) conses."
     (overlay-put overlay 'evaporate t)
     (overlay-put overlay 'priority 5)
     (overlay-put overlay 'after-string
-                 (concat "\n"
+                 (concat (propertize "\n" 'cursor t 'line-height 1.15)
                          (mapconcat (lambda (item)
                                       (magit-review--format-comment
                                        (car item) (cdr item)))
@@ -151,28 +233,24 @@ ITEMS is a list of (COMMENT . STATE) conses."
     overlay))
 
 (defun magit-review--format-comment (comment state)
-  "Return the display block for COMMENT with location STATE."
+  "Return the display card for COMMENT with location STATE."
   (let* ((spec (magit-review-type-spec (magit-review-comment-type comment)))
          (label (nth 1 spec))
          (face (nth 3 spec))
-         (created (magit-review-comment-created-at comment))
-         (date (if (and created (>= (length created) 10))
-                   (substring created 0 10)
-                 ""))
-         (header (concat "    ┌─ "
-                         (unless (string-empty-p label)
-                           (concat (propertize label 'face face) " · "))
-                         (or (magit-review-comment-author comment) "?")
-                         " · " date
-                         (and (eq state 'moved) " (moved)")
-                         (and (eq state 'file) " (file)")))
-         (body (mapconcat (lambda (line) (concat "    │ " line))
-                          (split-string (magit-review-comment-content comment)
-                                        "\n")
-                          "\n"))
-         (block (concat header "\n" body "\n    └─")))
-    (add-face-text-property 0 (length block) 'magit-review-comment 'append block)
-    block))
+         (date (concat (magit-review--age
+                        (magit-review-comment-created-at comment))
+                       (pcase state
+                         ('moved " (moved)")
+                         ('file " (file)"))))
+         (accent-face (if (string-empty-p label)
+                          'magit-review-heading-annotation
+                        face)))
+    (magit-review--card
+     accent-face
+     (magit-review--card-header label face
+                                (or (magit-review-comment-author comment) "?")
+                                date)
+     (magit-review-comment-content comment))))
 
 ;;; Lifecycle
 
