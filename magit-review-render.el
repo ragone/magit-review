@@ -48,6 +48,7 @@
   (unless magit-review--decorating
     (let ((magit-review--decorating t))
       (magit-review--clear)
+      (magit-review--sync-worktree-session)
       (when-let ((session magit-review--session))
         (setq magit-review--decorated-width (magit-review--fill-width))
         (magit-review--decorate-summary session)
@@ -80,6 +81,109 @@
         (overlay-put overlay 'magit-review-summary t)
         (overlay-put overlay 'priority 6)
         (overlay-put overlay 'before-string block)))))
+
+;;; Worktree session sync
+;;
+;; When reviewed uncommitted changes get committed, the worktree
+;; diff no longer contains them.  Instead of showing outdated
+;; comments, move the ones whose change landed in HEAD to that
+;; commit's session, and discard the ones whose change is gone.
+
+(defun magit-review--commit-session (toplevel oid)
+  "Return the session for commit OID in TOPLEVEL, creating it if needed."
+  (let* ((spec (list :kind 'revision :rev oid))
+         (key (magit-review--session-key toplevel spec)))
+    (or (magit-review-session-load key)
+        (let ((session (magit-review-session-create
+                        :key key
+                        :repo (abbreviate-file-name toplevel)
+                        :spec spec
+                        :files (make-hash-table :test #'equal)
+                        :comments nil
+                        :created-at (magit-review--timestamp)
+                        :updated-at (magit-review--timestamp))))
+          (puthash key session magit-review--sessions)
+          session))))
+
+(defun magit-review--comment-in-commit-p (comment rev)
+  "Return non-nil if COMMENT's change is part of commit REV."
+  (when-let* ((file (magit-review-comment-file comment)))
+    (if (eq (magit-review-comment-level comment) 'file)
+        (and (member file (magit-git-items "diff-tree" "--no-commit-id"
+                                           "--name-only" "-z" "-r" rev))
+             t)
+      (when-let* ((expected (car (magit-review-comment-line-contents
+                                  comment))))
+        (with-temp-buffer
+          (magit-git-insert "show" "--format=" rev "--" file)
+          (goto-char (point-min))
+          (and (search-forward (concat "\n" expected "\n") nil t) t))))))
+
+(defun magit-review--sync-worktree-session ()
+  "Reconcile a worktree session with the current diff.
+Move comments whose change was committed into the session of
+HEAD, and discard comments whose change no longer exists.  Delete
+the worktree session when everything moved away."
+  (let ((session magit-review--session))
+    (when (and session
+               (eq (plist-get (magit-review-session-spec session) :kind)
+                   'worktree))
+      (when-let* ((unresolved
+                   (cl-remove-if (lambda (comment)
+                                   (or (eq (magit-review-comment-level comment)
+                                           'review)
+                                       (magit-review-locate-comment comment)))
+                                 (magit-review-session-comments session)))
+                  (toplevel (magit-toplevel))
+                  (oid (magit-rev-verify "HEAD")))
+        (let* ((move (cl-remove-if-not
+                      (lambda (comment)
+                        (magit-review--comment-in-commit-p comment oid))
+                      unresolved))
+               (drop (cl-set-difference unresolved move))
+               (target nil))
+          (when move
+            (setq target (magit-review--commit-session toplevel oid))
+            (setf (magit-review-session-comments target)
+                  (nconc (magit-review-session-comments target)
+                         (copy-sequence move)))
+            (dolist (comment move)
+              (let ((file (magit-review-comment-file comment)))
+                (when-let* ((entry (magit-review-session-file-entry
+                                    session file)))
+                  (unless (magit-review-session-file-entry target file)
+                    (puthash file entry
+                             (magit-review-session-files target)))))))
+          (setf (magit-review-session-comments session)
+                (cl-set-difference (magit-review-session-comments session)
+                                   unresolved))
+          (if (and move (null (magit-review-session-comments session)))
+              (progn
+                (when-let* ((notes (magit-review-session-notes session)))
+                  (setf (magit-review-session-notes target)
+                        (if (magit-review-session-notes target)
+                            (concat (magit-review-session-notes target)
+                                    "\n\n" notes)
+                          notes)))
+                (magit-review-session-delete session)
+                (setq magit-review--session nil))
+            (magit-review--touch session))
+          (when target
+            (magit-review--touch target)
+            (magit-review-session-save target))
+          (message "magit-review: %s"
+                   (string-join
+                    (delq nil
+                          (list (and move
+                                     (format "moved %d comment%s to %s"
+                                             (length move)
+                                             (if (= (length move) 1) "" "s")
+                                             (magit-rev-abbrev oid)))
+                                (and drop
+                                     (format "discarded %d stale comment%s"
+                                             (length drop)
+                                             (if (= (length drop) 1) "" "s")))))
+                    ", ")))))))
 
 ;;; Comment cards
 ;;

@@ -26,12 +26,15 @@ Press `'` in any Magit diff, revision, or status buffer to open the review trans
 | `n` / `p` | Next / previous comment |
 | `l` | List all comments (`RET` jumps to a comment) |
 | `x` / `X` | Export markdown to kill ring / to a buffer |
+| `m` | Migrate the session to a commit (default `HEAD`) |
 | `s` | List all stored sessions |
 | `D` | Delete the current session |
 
 The first comment starts a session. Sessions resume automatically when you open the same diff again. Comments use a pop-up edit buffer: `C-c C-c` saves, `C-c C-k` cancels, `C-c C-t` sets the type.
 
 `magit-review-dispatch` is also on `'` in the `magit-dispatch` transient.
+
+When you commit reviewed uncommitted changes, the review follows automatically: on the next refresh, comments whose change landed in `HEAD` move to that commit's session, and comments whose change no longer exists anywhere are discarded. When everything moved, the summary moves too and the empty worktree session is deleted - open the commit (`RET` on it, or `' s`) to continue the review there. `' m` (migrate) stays available to move a session onto a different commit manually.
 
 Reviews also work on uncommitted changes. The status buffer's staged and unstaged sections, `magit diff --cached`, and `magit diff` all share one worktree session per repository, so a comment made in the status buffer appears in the standalone diff buffers and the other way around. When a file has both staged and unstaged changes, a comment attaches to the section whose content matches its anchor.
 
