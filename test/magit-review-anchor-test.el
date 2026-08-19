@@ -168,6 +168,68 @@
         (when (buffer-live-p buffer)
           (kill-buffer buffer))))))
 
+(ert-deftest magit-review-status-buffer-review ()
+  ;; Reviews work in the status buffer, and the status buffer shares
+  ;; its worktree session with the staged/unstaged diff buffers.
+  (magit-review-test--with-repo
+    (write-region (concat "line1\nline2-w\nline3\nline4-changed\nline5\n"
+                          "line6\nnew-line\nline7\nline8\n")
+                  nil "src/foo.el" nil 'silent)
+    (write-region "staged content\n" nil "src/new-name.el" nil 'silent)
+    (magit-review-test--git "add" "src/new-name.el")
+    (magit-status-setup-buffer default-directory)
+    (let ((buffer (magit-get-mode-buffer 'magit-status-mode)))
+      (should buffer)
+      (unwind-protect
+          (with-current-buffer buffer
+            (magit-review-mode 1)
+            (should magit-review--session)
+            (should (equal (magit-review--diff-spec) '(:kind worktree)))
+            (magit-review-test--goto "+line2-w")
+            (let* ((anchor (magit-review-anchor-at-point))
+                   (comment (magit-review-test--make-comment
+                             anchor "status comment" 'issue)))
+              (should (equal (plist-get anchor :file) "src/foo.el"))
+              (should (eq (plist-get anchor :side) 'new))
+              (magit-review-session-add-comment magit-review--session comment)
+              (magit-review--decorate)
+              (should (= (length (magit-review--comment-overlays)) 1))
+              (let ((location (magit-review-locate-comment comment)))
+                (should location)
+                (should (eq (plist-get location :state) 'ok)))))
+        (when (buffer-live-p buffer)
+          (kill-buffer buffer))))
+    ;; The standalone staged diff buffer derives the same spec, so it
+    ;; resolves to the same session key.
+    (magit-diff-staged)
+    (let ((buffer (magit-get-mode-buffer 'magit-diff-mode)))
+      (should buffer)
+      (unwind-protect
+          (with-current-buffer buffer
+            (should (equal (magit-review--diff-spec) '(:kind worktree))))
+        (when (buffer-live-p buffer)
+          (kill-buffer buffer))))))
+
+(ert-deftest magit-review-anchor-rehomes-by-content ()
+  ;; A comment whose stored line number went stale re-anchors to the
+  ;; nearest occurrence of its stored line content, and the comment
+  ;; heals its line number to the new position.
+  (magit-review-test--with-repo
+    (magit-review-test--with-diff-buffer "HEAD~1..HEAD"
+      (magit-review-test--goto "+line4-changed")
+      (let* ((expected-beg (line-beginning-position))
+             (comment (magit-review-comment-create
+                       :id "x" :level 'line :file "src/foo.el"
+                       :side 'new :line 2 :content "stale line number"
+                       :line-contents '("+line4-changed")
+                       :lifecycle 'local))
+             (location (magit-review-locate-comment comment)))
+        (should location)
+        (should (eq (plist-get location :state) 'ok))
+        (should (= (plist-get location :beg) expected-beg))
+        ;; Self-healed to the real position.
+        (should (= (magit-review-comment-line comment) 4))))))
+
 (ert-deftest magit-review-anchor-file-hashes-stable ()
   (magit-review-test--with-repo
     (magit-review-test--with-diff-buffer "HEAD~1..HEAD"

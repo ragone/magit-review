@@ -29,9 +29,7 @@
                              (substring rev 0 10)
                            rev))))
     ('range (plist-get spec :range))
-    ('worktree (if (equal (plist-get spec :typearg) "--cached")
-                   "staged changes"
-                 "uncommitted changes"))
+    ('worktree "uncommitted changes")
     (_ "diff")))
 
 (defun magit-review-export--collect (session &optional orphaned-p)

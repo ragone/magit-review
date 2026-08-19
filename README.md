@@ -12,7 +12,7 @@ A code review layer for Magit diff buffers. Same goals as [tuicr](https://tuicr.
 
 ## Usage
 
-Press `'` in any Magit diff or revision buffer to open the review transient:
+Press `'` in any Magit diff, revision, or status buffer to open the review transient:
 
 | Key | Action |
 |-----|--------|
@@ -33,7 +33,9 @@ The first comment starts a session. Sessions resume automatically when you open 
 
 `magit-review-dispatch` is also on `'` in the `magit-dispatch` transient.
 
-Note: the `'` binding shadows other packages in diff and revision buffers only. Without evil, `'` belongs to `forge-dispatch`, which keeps its `N` binding there. With evil-collection, `'` belongs to `magit-submodule`, which stays on `'` in magit-status and on `o` in the `magit-dispatch` transient. Customize `magit-review-dispatch-key` to change or remove the binding.
+Reviews also work on uncommitted changes. The status buffer's staged and unstaged sections, `magit diff --cached`, and `magit diff` all share one worktree session per repository, so a comment made in the status buffer appears in the standalone diff buffers and the other way around. When a file has both staged and unstaged changes, a comment attaches to the section whose content matches its anchor.
+
+Note: the `'` binding shadows other packages in diff, revision, and status buffers. Without evil, `'` belongs to `forge-dispatch`, which keeps its `N` binding there. With evil-collection, `'` belongs to `magit-submodule`, which stays reachable on `o` in the `magit-dispatch` transient. Customize `magit-review-dispatch-key` to change or remove the binding.
 
 ## Installation
 

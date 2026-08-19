@@ -82,9 +82,9 @@ When CREATE is non-nil, create a missing session."
   :lighter " Review"
   (cond
    (magit-review-mode
-    (unless (derived-mode-p 'magit-diff-mode)
+    (unless (magit-review--buffer-supported-p)
       (setq magit-review-mode nil)
-      (user-error "This mode only works in Magit diff buffers"))
+      (user-error "This mode only works in Magit diff and status buffers"))
     (unless magit-review--session
       (setq magit-review--session (magit-review--session-for-buffer t)))
     (add-hook 'kill-buffer-hook #'magit-review--flush-saves nil t)
@@ -104,8 +104,8 @@ When CREATE is non-nil, create a missing session."
 
 (defun magit-review--ensure ()
   "Return the session for this buffer, starting a review if needed."
-  (unless (derived-mode-p 'magit-diff-mode)
-    (user-error "Not a Magit diff buffer"))
+  (unless (magit-review--buffer-supported-p)
+    (user-error "Not a Magit diff or status buffer"))
   (unless magit-review-mode
     (magit-review-mode 1))
   magit-review--session)
@@ -114,7 +114,7 @@ When CREATE is non-nil, create a missing session."
   "Enable `magit-review-mode' when a session exists for this buffer."
   (when (and magit-review-auto-resume
              (not (bound-and-true-p magit-review-mode))
-             (derived-mode-p 'magit-diff-mode))
+             (magit-review--buffer-supported-p))
     (when-let* ((toplevel (magit-toplevel))
                 (spec (magit-review--diff-spec))
                 (key (magit-review--session-key toplevel spec)))
@@ -645,9 +645,7 @@ With prefix ARG, choose the comment type first."
         ('range (magit-diff-range (plist-get spec :range)
                                   (and (plist-get spec :typearg)
                                        (list (plist-get spec :typearg)))))
-        ('worktree (if (equal (plist-get spec :typearg) "--cached")
-                       (magit-diff-staged)
-                     (magit-diff-unstaged)))))))
+        ('worktree (magit-status-setup-buffer))))))
 
 (defun magit-review-sessions-delete ()
   "Delete the session at point."
@@ -666,7 +664,7 @@ With prefix ARG, choose the comment type first."
   "Return the heading for `magit-review-dispatch'."
   (let ((buffer (or transient--original-buffer (current-buffer))))
     (with-current-buffer buffer
-      (if-let* ((session (and (derived-mode-p 'magit-diff-mode)
+      (if-let* ((session (and (magit-review--buffer-supported-p)
                               magit-review--session)))
           (let ((viewed 0))
             (maphash (lambda (_path entry)
@@ -709,13 +707,14 @@ With prefix ARG, choose the comment type first."
 (declare-function evil-define-key* "evil-core")
 
 (defun magit-review--evil-bind (&rest _)
-  "Bind the dispatch key in the evil states of Magit diff buffers.
+  "Bind the dispatch key in the evil states of Magit review buffers.
 evil-collection binds ' to `magit-submodule' in its normal-state
-keymaps, which shadow `magit-diff-mode-map', so the key must also
+keymaps, which shadow the plain mode maps, so the key must also
 be bound at the state level."
   (when (and magit-review-dispatch-key (fboundp 'evil-define-key*))
-    (evil-define-key* '(normal visual) magit-diff-mode-map
-      (kbd magit-review-dispatch-key) #'magit-review-dispatch)))
+    (dolist (map (list magit-diff-mode-map magit-status-mode-map))
+      (evil-define-key* '(normal visual) map
+        (kbd magit-review-dispatch-key) #'magit-review-dispatch))))
 
 (defun magit-review--evil-collection-setup (mode &rest _)
   "Re-assert the dispatch key after evil-collection set up MODE."
@@ -724,6 +723,8 @@ be bound at the state level."
 
 (when magit-review-dispatch-key
   (keymap-set magit-diff-mode-map magit-review-dispatch-key
+              #'magit-review-dispatch)
+  (keymap-set magit-status-mode-map magit-review-dispatch-key
               #'magit-review-dispatch)
   (with-eval-after-load 'evil
     (magit-review--evil-bind))

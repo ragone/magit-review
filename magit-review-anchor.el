@@ -35,15 +35,22 @@ hunk children."
          (push section result))))
     (nreverse result)))
 
-(defun magit-review--file-section (file &optional old-file)
-  "Return the file section for FILE in the current buffer, or nil.
+(defun magit-review--file-section-candidates (file &optional old-file)
+  "Return all file sections matching FILE, in buffer order.
 Also match a section whose new path is OLD-FILE or whose rename
-source is FILE."
-  (cl-find-if (lambda (section)
-                (or (equal (oref section value) file)
-                    (and old-file (equal (oref section value) old-file))
-                    (equal (oref section source) file)))
-              (magit-review--file-sections)))
+source is FILE.  A status buffer can return more than one match
+when a file has both staged and unstaged changes."
+  (cl-remove-if-not (lambda (section)
+                      (or (equal (oref section value) file)
+                          (and old-file (equal (oref section value) old-file))
+                          (equal (oref section source) file)))
+                    (magit-review--file-sections)))
+
+(defun magit-review--file-section (file &optional old-file)
+  "Return the first file section for FILE in the current buffer.
+OLD-FILE is an alternative path to match, see
+`magit-review--file-section-candidates'."
+  (car (magit-review--file-section-candidates file old-file)))
 
 (defun magit-review--hunk-sections (file-section)
   "Return the real hunk children of FILE-SECTION.
@@ -227,45 +234,119 @@ The returned position is the beginning of the buffer line."
           nil)))))
 
 (defun magit-review-locate-comment (comment)
-  "Locate COMMENT in the current diff buffer.
+  "Locate COMMENT in the current buffer.
 Return a plist (:beg BEG :end END :state STATE).  STATE is `file'
 for file-level comments, `ok' for a clean match, and `moved' when
-the position resolves but the line content changed.  Return nil
-when the comment is orphaned."
-  (let* ((file (magit-review-comment-file comment))
-         (file-section
-          (and file
-               (magit-review--file-section
-                file (magit-review-comment-old-file comment)))))
-    (pcase (magit-review-comment-level comment)
-      ('review nil)
-      ('file
-       (when file-section
-         (save-excursion
-           (goto-char (oref file-section start))
-           (list :beg (point) :end (line-end-position) :state 'file))))
-      (_
-       (when file-section
-         (let* ((side (magit-review-comment-side comment))
-                (line (magit-review-comment-line comment))
-                (end-line (or (magit-review-comment-end-line comment) line))
-                (hunk (magit-review--covering-hunk file-section side line))
-                (beg (and hunk (magit-review--hunk-line-pos hunk side line))))
-           (when beg
-             (let* ((end-bol (or (magit-review--hunk-line-pos hunk side end-line)
-                                 beg))
-                    (end (save-excursion
-                           (goto-char end-bol)
-                           (line-end-position)))
-                    (expected (car (magit-review-comment-line-contents comment)))
-                    (actual (save-excursion
-                              (goto-char beg)
-                              (buffer-substring-no-properties
-                               (point) (line-end-position)))))
-               (list :beg beg :end end
-                     :state (if (or (null expected) (equal expected actual))
-                                'ok
-                              'moved))))))))))
+the position resolves but the line content changed.  When the file
+appears more than once, as in a status buffer with staged and
+unstaged changes, prefer the section whose content matches.
+Return nil when the comment is orphaned."
+  (unless (eq (magit-review-comment-level comment) 'review)
+    (let ((candidates (magit-review--file-section-candidates
+                       (magit-review-comment-file comment)
+                       (magit-review-comment-old-file comment)))
+          (fallback nil))
+      (catch 'located
+        (dolist (file-section candidates)
+          (when-let* ((location
+                       (magit-review--locate-in-file comment file-section)))
+            (if (memq (plist-get location :state) '(ok file))
+                (throw 'located location)
+              (unless fallback
+                (setq fallback location)))))
+        fallback))))
+
+(defun magit-review--locate-in-file (comment file-section)
+  "Locate COMMENT inside FILE-SECTION, or return nil.
+When the stored line number no longer matches the stored line
+content, fall back to a content search, so comments follow their
+lines when the diff shifts."
+  (if (eq (magit-review-comment-level comment) 'file)
+      (save-excursion
+        (goto-char (oref file-section start))
+        (list :beg (point) :end (line-end-position) :state 'file))
+    (let ((exact (magit-review--locate-at-line comment file-section)))
+      (if (and exact (eq (plist-get exact :state) 'ok))
+          exact
+        (or (magit-review--locate-by-content comment file-section)
+            exact)))))
+
+(defun magit-review--locate-at-line (comment file-section)
+  "Locate COMMENT inside FILE-SECTION at its stored line number."
+  (let* ((side (magit-review-comment-side comment))
+         (line (magit-review-comment-line comment))
+         (end-line (or (magit-review-comment-end-line comment) line))
+         (hunk (magit-review--covering-hunk file-section side line))
+         (beg (and hunk (magit-review--hunk-line-pos hunk side line))))
+    (when beg
+      (let* ((end-bol (or (magit-review--hunk-line-pos hunk side end-line)
+                          beg))
+             (end (save-excursion
+                    (goto-char end-bol)
+                    (line-end-position)))
+             (expected (car (magit-review-comment-line-contents comment)))
+             (actual (save-excursion
+                       (goto-char beg)
+                       (buffer-substring-no-properties
+                        (point) (line-end-position)))))
+        (list :beg beg :end end
+              :state (if (or (null expected) (equal expected actual))
+                         'ok
+                       'moved))))))
+
+(defun magit-review--locate-by-content (comment file-section)
+  "Locate COMMENT inside FILE-SECTION by its stored line content.
+Search the hunks for the first stored context line and pick the
+occurrence closest to the stored line number.  On success, update
+the comment's line numbers to the new position and return a
+location plist with state `ok'."
+  (when-let* ((expected (car (magit-review-comment-line-contents comment)))
+              (target (magit-review-comment-line comment)))
+    (let* ((side (magit-review-comment-side comment))
+           (skip (if (eq side 'old) ?+ ?-))
+           (span (if (magit-review-comment-end-line comment)
+                     (- (magit-review-comment-end-line comment)
+                        (magit-review-comment-line comment))
+                   0))
+           best best-hunk best-distance)
+      (dolist (hunk (magit-review--hunk-sections file-section))
+        (when (oref hunk content)
+          (save-excursion
+            (goto-char (oref hunk content))
+            (let ((n (car (if (eq side 'old)
+                              (oref hunk from-range)
+                            (oref hunk to-range))))
+                  (end (oref hunk end)))
+              (while (< (point) end)
+                (unless (memq (char-after) (list skip ?\\))
+                  (when (and (equal (buffer-substring-no-properties
+                                     (point) (line-end-position))
+                                    expected)
+                             (or (null best-distance)
+                                 (< (abs (- n target)) best-distance)))
+                    (setq best (cons (point) n)
+                          best-hunk hunk
+                          best-distance (abs (- n target))))
+                  (cl-incf n))
+                (forward-line 1))))))
+      (when best
+        (let* ((beg (car best))
+               (new-line (cdr best))
+               (end-bol (or (and (> span 0)
+                                 (magit-review--hunk-line-pos
+                                  best-hunk side (+ new-line span)))
+                            beg))
+               (end (save-excursion
+                      (goto-char end-bol)
+                      (line-end-position))))
+          ;; Self-heal: store the position the content was found at.
+          (setf (magit-review-comment-line comment) new-line)
+          (when (magit-review-comment-end-line comment)
+            (setf (magit-review-comment-end-line comment)
+                  (+ new-line span)))
+          (when (bound-and-true-p magit-review--session)
+            (magit-review--touch magit-review--session))
+          (list :beg beg :end end :state 'ok))))))
 
 ;;; Content hashing
 

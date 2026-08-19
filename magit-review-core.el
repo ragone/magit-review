@@ -174,10 +174,16 @@ Fall back to a generic entry when TYPE is not configured."
 
 ;;; Session keying
 
+(defun magit-review--buffer-supported-p ()
+  "Return non-nil when the current buffer supports reviews."
+  (derived-mode-p 'magit-diff-mode 'magit-status-mode))
+
 (defun magit-review--diff-spec ()
-  "Return a plist identifying the current diff buffer, or nil.
-Must be called in a `magit-diff-mode' or `magit-revision-mode'
-buffer."
+  "Return a plist identifying the current buffer's diff, or nil.
+Must be called in a `magit-diff-mode', `magit-revision-mode', or
+`magit-status-mode' buffer.  Status buffers and staged, unstaged,
+and working-tree diff buffers all share one `worktree' spec, so
+one session covers the uncommitted work of a repository."
   (cond
    ((derived-mode-p 'magit-revision-mode)
     (list :kind 'revision
@@ -187,8 +193,9 @@ buffer."
         (list :kind 'range
               :range magit-buffer-diff-range
               :typearg magit-buffer-diff-typearg)
-      (list :kind 'worktree
-            :typearg magit-buffer-diff-typearg)))))
+      (list :kind 'worktree)))
+   ((derived-mode-p 'magit-status-mode)
+    (list :kind 'worktree))))
 
 (defun magit-review--session-key (toplevel spec)
   "Return the session key for TOPLEVEL and SPEC."

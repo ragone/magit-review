@@ -258,7 +258,7 @@ ITEMS is a list of (COMMENT . STATE) conses."
   "Re-apply review overlays after Magit rebuilt this buffer."
   (when (and (bound-and-true-p magit-review-mode)
              magit-review--session
-             (derived-mode-p 'magit-diff-mode))
+             (magit-review--buffer-supported-p))
     (magit-review--decorate)))
 
 (add-hook 'magit-refresh-buffer-hook #'magit-review--refresh-hook)
@@ -267,7 +267,7 @@ ITEMS is a list of (COMMENT . STATE) conses."
   "Re-apply review overlays after a section was washed lazily."
   (when (and (bound-and-true-p magit-review-mode)
              magit-review--session
-             (derived-mode-p 'magit-diff-mode))
+             (magit-review--buffer-supported-p))
     (magit-review--decorate)))
 
 (advice-add 'magit-section--opportunistic-wash :after #'magit-review--after-wash)
