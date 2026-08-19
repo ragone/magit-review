@@ -33,8 +33,8 @@
   "Collect SESSION into a plist of export records.
 ORPHANED-P, when given, is called with each comment and returns
 non-nil when its position no longer resolves in the diff.  The
-result plist has the keys :repo :scope :summary :legend :groups
-:orphans and :stats."
+result plist has the keys :repo :scope :summary :author
+:comment-count :legend :groups and :orphans."
   (let* ((comments (cl-remove-if (lambda (comment)
                                    (eq (magit-review-comment-level comment)
                                        'review))
@@ -65,18 +65,16 @@ result plist has the keys :repo :scope :summary :legend :groups
                   (lambda (spec)
                     (or (eq (car spec) 'none)
                         (not (memq (car spec) used-types))))
-                  magit-review-comment-types))
-         (viewed (magit-review-session-viewed-count session)))
+                  magit-review-comment-types)))
     (list :repo (magit-review-session-repo session)
           :scope (magit-review--spec-description
                   (magit-review-session-spec session))
           :summary (magit-review-session-notes session)
+          :author user-login-name
+          :comment-count (length comments)
           :legend legend
           :groups groups
-          :orphans orphans
-          :stats (list :comments (length comments)
-                       :viewed viewed
-                       :author user-login-name))))
+          :orphans orphans)))
 
 (defun magit-review-export--indent (text)
   "Indent every line of TEXT by three spaces."
@@ -121,11 +119,10 @@ Mark the position as outdated when OUTDATED is non-nil."
              (file-name-nondirectory
               (directory-file-name (plist-get collected :repo)))
              (plist-get collected :scope))
-     (format "Reviewed %s by %s. %d comments, %d files viewed.\n\n"
+     (format "Reviewed %s by %s. %d comments.\n\n"
              (format-time-string "%F")
-             (plist-get (plist-get collected :stats) :author)
-             (plist-get (plist-get collected :stats) :comments)
-             (plist-get (plist-get collected :stats) :viewed))
+             (plist-get collected :author)
+             (plist-get collected :comment-count))
      (when-let ((summary (plist-get collected :summary)))
        (format "## Summary\n\n%s\n\n" summary))
      (when (and magit-review-export-include-legend

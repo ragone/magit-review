@@ -4,8 +4,8 @@
 
 ;;; Commentary:
 
-;; Display comments and viewed state in Magit diff buffers with
-;; overlays, and keep the display alive across Magit refreshes.
+;; Display comments in Magit diff buffers with overlays, and keep
+;; the display alive across Magit refreshes.
 ;; Magit erases and rebuilds the buffer on every refresh, so this
 ;; file re-applies all overlays from `magit-refresh-buffer-hook'.
 
@@ -51,8 +51,7 @@ happens in `magit-review--refresh'."
       (when-let ((session magit-review--session))
         (setq magit-review--decorated-width (magit-review--fill-width))
         (magit-review--decorate-summary session)
-        (dolist (file-section (magit-review--file-sections))
-          (magit-review--decorate-file session file-section))
+        (magit-review--decorate-files session)
         (magit-review--decorate-comments session)))))
 
 (defun magit-review--window-change ()
@@ -141,14 +140,7 @@ the worktree session when everything moved away."
             (setq target (magit-review--commit-session toplevel oid))
             (setf (magit-review-session-comments target)
                   (nconc (magit-review-session-comments target)
-                         (copy-sequence move)))
-            (dolist (comment move)
-              (let ((file (magit-review-comment-file comment)))
-                (when-let* ((entry (magit-review-session-file-entry
-                                    session file)))
-                  (unless (magit-review-session-file-entry target file)
-                    (puthash file entry
-                             (magit-review-session-files target)))))))
+                         (copy-sequence move))))
           (setf (magit-review-session-comments session)
                 (cl-set-difference (magit-review-session-comments session)
                                    unresolved))
@@ -255,50 +247,27 @@ follow in the forge header style."
                (substring timestamp 0 10)
              ""))))
 
-(defun magit-review--decorate-file (session file-section)
-  "Annotate the headings of FILE-SECTION with SESSION data."
-  (let* ((path (oref file-section value))
-         (entry (magit-review-session-file-entry session path))
-         (count (length (magit-review-session-file-comments session path))))
-    (when (or entry (> count 0))
-      (let* ((washed (and entry (not (oref file-section washer))))
-             (hunks (and washed (magit-review--hunk-sections file-section)))
-             (hunk-hashes (mapcar #'magit-review-hunk-hash hunks))
-             (viewed (and entry (magit-review-file-entry-viewed entry)))
-             (current-hash (and viewed washed
-                                (magit-review-file-hash file-section
-                                                        hunk-hashes)))
-             (stale (and viewed current-hash
-                         (not (equal current-hash
-                                     (magit-review-file-entry-hash entry)))))
-             (parts (delq nil
-                          (list (and (> count 0)
-                                     (format "%d %s" count
-                                             (ngettext "comment" "comments"
-                                                       count)))
-                                (cond ((and viewed stale) "viewed (stale)")
-                                      (viewed "viewed"))))))
-        (when parts
-          (magit-review--heading-annotation
-           file-section
-           (format "  [%s]" (string-join parts " · "))))
-        (cl-mapc (lambda (hunk hash)
-                   (when (member hash
-                                 (magit-review-file-entry-viewed-hunks entry))
-                     (magit-review--heading-annotation hunk "  ✓ viewed")))
-                 hunks hunk-hashes)))))
-
-(defun magit-review--heading-annotation (section text)
-  "Append TEXT to the heading line of SECTION as an overlay."
-  (save-excursion
-    (goto-char (oref section start))
-    (let ((overlay (make-overlay (line-end-position) (line-end-position)
-                                 nil t nil)))
-      (overlay-put overlay 'magit-review t)
-      (overlay-put overlay 'priority 4)
-      (overlay-put overlay 'after-string
-                   (propertize text 'face 'magit-review-heading-annotation))
-      overlay)))
+(defun magit-review--decorate-files (session)
+  "Annotate each commented file heading with SESSION's comment count."
+  (let ((counts (make-hash-table :test #'equal)))
+    (dolist (comment (magit-review-session-comments session))
+      (when-let* ((file (magit-review-comment-file comment)))
+        (cl-incf (gethash file counts 0))))
+    (dolist (file-section (magit-review--file-sections))
+      (let ((count (gethash (oref file-section value) counts 0)))
+        (when (> count 0)
+          (save-excursion
+            (goto-char (oref file-section start))
+            (let ((overlay (make-overlay (line-end-position)
+                                         (line-end-position)
+                                         nil t nil)))
+              (overlay-put overlay 'magit-review t)
+              (overlay-put overlay 'priority 4)
+              (overlay-put overlay 'after-string
+                           (propertize
+                            (format "  [%d %s]" count
+                                    (ngettext "comment" "comments" count))
+                            'face 'magit-review-heading-annotation)))))))))
 
 (defun magit-review--decorate-comments (session)
   "Insert comment block overlays for all locatable comments in SESSION."

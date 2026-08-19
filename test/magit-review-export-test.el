@@ -12,38 +12,33 @@
 
 (defun magit-review-export-test--session ()
   "Build a session with line, range, and file comments."
-  (let ((files (make-hash-table :test #'equal)))
-    (puthash "src/foo.el"
-             (magit-review-file-entry-create :viewed t :hash "h")
-             files)
-    (magit-review-session-create
-     :key "exportkey"
-     :repo "~/code/example"
-     :spec '(:kind range :range "main...feature" :typearg nil)
-     :notes "Thin error handling."
-     :files files
-     :comments
-     (list (magit-review-comment-create
-            :id "c1" :level 'line :file "src/foo.el"
-            :side 'new :line 42 :type 'issue
-            :content "This can nil-error." :author "tester"
-            :created-at "2026-08-17T10:00:00+0200"
-            :line-contents '("+  (bar (car baz))")
-            :lifecycle 'local)
-           (magit-review-comment-create
-            :id "c2" :level 'range :file "src/foo.el"
-            :side 'new :line 10 :end-line 18 :type 'question
-            :content "Why bypass the cache?" :author "tester"
-            :created-at "2026-08-17T10:02:00+0200"
-            :lifecycle 'local)
-           (magit-review-comment-create
-            :id "c3" :level 'file :file "src/bar.el"
-            :type 'none :content "Consider splitting this file."
-            :author "tester"
-            :created-at "2026-08-17T10:03:00+0200"
-            :lifecycle 'local))
-     :created-at "2026-08-17T09:00:00+0200"
-     :updated-at "2026-08-17T10:03:00+0200")))
+  (magit-review-session-create
+   :key "exportkey"
+   :repo "~/code/example"
+   :spec '(:kind range :range "main...feature" :typearg nil)
+   :notes "Thin error handling."
+   :comments
+   (list (magit-review-comment-create
+          :id "c1" :level 'line :file "src/foo.el"
+          :side 'new :line 42 :type 'issue
+          :content "This can nil-error." :author "tester"
+          :created-at "2026-08-17T10:00:00+0200"
+          :line-contents '("+  (bar (car baz))")
+          :lifecycle 'local)
+         (magit-review-comment-create
+          :id "c2" :level 'range :file "src/foo.el"
+          :side 'new :line 10 :end-line 18 :type 'question
+          :content "Why bypass the cache?" :author "tester"
+          :created-at "2026-08-17T10:02:00+0200"
+          :lifecycle 'local)
+         (magit-review-comment-create
+          :id "c3" :level 'file :file "src/bar.el"
+          :type 'none :content "Consider splitting this file."
+          :author "tester"
+          :created-at "2026-08-17T10:03:00+0200"
+          :lifecycle 'local))
+   :created-at "2026-08-17T09:00:00+0200"
+   :updated-at "2026-08-17T10:03:00+0200"))
 
 (ert-deftest magit-review-export-collect ()
   (let* ((session (magit-review-export-test--session))
@@ -58,8 +53,7 @@
     ;; The legend contains only used types, and never `none'.
     (should (equal (mapcar #'car (plist-get collected :legend))
                    '(issue question)))
-    (should (= (plist-get (plist-get collected :stats) :comments) 3))
-    (should (= (plist-get (plist-get collected :stats) :viewed) 1))))
+    (should (= (plist-get collected :comment-count) 3))))
 
 (ert-deftest magit-review-export-collect-orphans ()
   (let* ((session (magit-review-export-test--session))

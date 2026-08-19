@@ -13,7 +13,6 @@
 ;; magit-review adds a code review layer to Magit diff buffers:
 ;;
 ;; - Line, range, file, and review-level comments with types.
-;; - Per-file and per-hunk viewed tracking with staleness detection.
 ;; - Persistent sessions keyed by repository and diff identity.
 ;; - Markdown export to the kill-ring, structured for AI agents.
 ;;
@@ -369,51 +368,6 @@ With prefix ARG, choose the comment type first."
     (magit-review--touch session)
     (magit-review--decorate)))
 
-;;; Viewed tracking
-
-;;;###autoload
-(defun magit-review-toggle-file-viewed ()
-  "Toggle the viewed state of the file at point."
-  (interactive)
-  (let* ((session (magit-review--ensure))
-         (file-section (or (magit-diff--file-section)
-                           (user-error "No file at point")))
-         (path (oref file-section value))
-         (entry (magit-review-session-file-entry session path t)))
-    (if (magit-review-file-entry-viewed entry)
-        (setf (magit-review-file-entry-viewed entry) nil
-              (magit-review-file-entry-hash entry) nil)
-      (magit-review--force-washed file-section)
-      (setf (magit-review-file-entry-viewed entry) t
-            (magit-review-file-entry-hash entry)
-            (magit-review-file-hash file-section)))
-    (magit-review--touch session)
-    (magit-review--decorate)
-    (message "%s marked as %s" path
-             (if (magit-review-file-entry-viewed entry)
-                 "viewed"
-               "not viewed"))))
-
-;;;###autoload
-(defun magit-review-toggle-hunk-viewed ()
-  "Toggle the viewed state of the hunk at point."
-  (interactive)
-  (let* ((session (magit-review--ensure))
-         (hunk (or (magit-diff--hunk-section)
-                   (user-error "No hunk at point")))
-         (file-section (oref hunk parent))
-         (entry (magit-review-session-file-entry
-                 session (oref file-section value) t))
-         (hash (magit-review-hunk-hash hunk))
-         (viewed (member hash (magit-review-file-entry-viewed-hunks entry))))
-    (setf (magit-review-file-entry-viewed-hunks entry)
-          (if viewed
-              (delete hash (magit-review-file-entry-viewed-hunks entry))
-            (cons hash (magit-review-file-entry-viewed-hunks entry))))
-    (magit-review--touch session)
-    (magit-review--decorate)
-    (message "Hunk marked as %s" (if viewed "not viewed" "viewed"))))
-
 ;;; Session commands
 
 ;;;###autoload
@@ -547,7 +501,6 @@ With prefix ARG, choose the comment type first."
         [("Repo" 28 t)
          ("Scope" 28 t)
          ("Comments" 9 nil)
-         ("Viewed" 7 nil)
          ("Updated" 24 t)])
   (setq tabulated-list-sort-key '("Updated" . t))
   (tabulated-list-init-header))
@@ -562,8 +515,6 @@ With prefix ARG, choose the comment type first."
                     (magit-review-session-spec session))
                    (number-to-string
                     (length (magit-review-session-comments session)))
-                   (number-to-string
-                    (magit-review-session-viewed-count session))
                    (or (magit-review-session-updated-at session) ""))))
    (magit-review--all-sessions)))
 
@@ -618,11 +569,10 @@ With prefix ARG, choose the comment type first."
     (with-current-buffer buffer
       (if-let* ((session (and (magit-review--buffer-supported-p)
                               magit-review--session)))
-          (format "Review: %s (%d comments, %d files viewed)"
+          (format "Review: %s (%d comments)"
                   (magit-review--spec-description
                    (magit-review-session-spec session))
-                  (length (magit-review-session-comments session))
-                  (magit-review-session-viewed-count session))
+                  (length (magit-review-session-comments session)))
         "Review"))))
 
 ;;;###autoload (autoload 'magit-review-dispatch "magit-review" nil t)
@@ -636,9 +586,6 @@ With prefix ARG, choose the comment type first."
     ("e" "Edit at point" magit-review-edit-comment)
     ("t" "Set type" magit-review-set-type)
     ("k" "Delete" magit-review-delete-comment)]
-   ["Viewed"
-    ("v" "Toggle file" magit-review-toggle-file-viewed)
-    ("V" "Toggle hunk" magit-review-toggle-hunk-viewed)]
    ["Navigate"
     ("n" "Next comment" magit-review-next-comment :transient t)
     ("p" "Previous comment" magit-review-previous-comment :transient t)

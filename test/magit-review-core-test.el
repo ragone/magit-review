@@ -12,39 +12,31 @@
 
 (defun magit-review-test--sample-session ()
   "Build a fully populated in-memory session."
-  (let ((files (make-hash-table :test #'equal)))
-    (puthash "src/foo.el"
-             (magit-review-file-entry-create
-              :viewed t
-              :hash "abc123"
-              :viewed-hunks '("hunk1" "hunk2"))
-             files)
-    (magit-review-session-create
-     :key "testkey"
-     :repo "~/code/example"
-     :spec '(:kind range :range "main...feature" :typearg nil)
-     :range-oids "aaa..bbb"
-     :notes "Solid change overall."
-     :files files
-     :comments (list (magit-review-comment-create
-                      :id "c1" :level 'line :file "src/foo.el"
-                      :old-file nil :side 'new :line 42 :end-line nil
-                      :type 'issue :content "This can nil-error."
-                      :author "tester"
-                      :created-at "2026-08-17T10:00:00+0200"
-                      :updated-at "2026-08-17T10:00:00+0200"
-                      :hunk-header "@@ -38,7 +40,9 @@"
-                      :line-contents '("+  (bar (car baz))")
-                      :lifecycle 'local)
-                     (magit-review-comment-create
-                      :id "c2" :level 'file :file "src/foo.el"
-                      :type 'note :content "Split this file."
-                      :author "tester"
-                      :created-at "2026-08-17T10:01:00+0200"
-                      :updated-at "2026-08-17T10:01:00+0200"
-                      :lifecycle 'local))
-     :created-at "2026-08-17T09:00:00+0200"
-     :updated-at "2026-08-17T10:01:00+0200")))
+  (magit-review-session-create
+   :key "testkey"
+   :repo "~/code/example"
+   :spec '(:kind range :range "main...feature" :typearg nil)
+   :range-oids "aaa..bbb"
+   :notes "Solid change overall."
+   :comments (list (magit-review-comment-create
+                    :id "c1" :level 'line :file "src/foo.el"
+                    :old-file nil :side 'new :line 42 :end-line nil
+                    :type 'issue :content "This can nil-error."
+                    :author "tester"
+                    :created-at "2026-08-17T10:00:00+0200"
+                    :updated-at "2026-08-17T10:00:00+0200"
+                    :hunk-header "@@ -38,7 +40,9 @@"
+                    :line-contents '("+  (bar (car baz))")
+                    :lifecycle 'local)
+                   (magit-review-comment-create
+                    :id "c2" :level 'file :file "src/foo.el"
+                    :type 'note :content "Split this file."
+                    :author "tester"
+                    :created-at "2026-08-17T10:01:00+0200"
+                    :updated-at "2026-08-17T10:01:00+0200"
+                    :lifecycle 'local))
+   :created-at "2026-08-17T09:00:00+0200"
+   :updated-at "2026-08-17T10:01:00+0200"))
 
 (ert-deftest magit-review-core-json-round-trip ()
   (let* ((session (magit-review-test--sample-session))
@@ -56,13 +48,6 @@
     (should (equal (magit-review-session-range-oids restored) "aaa..bbb"))
     (should (equal (magit-review-session-notes restored)
                    "Solid change overall."))
-    (let ((entry (gethash "src/foo.el"
-                          (magit-review-session-files restored))))
-      (should entry)
-      (should (eq (magit-review-file-entry-viewed entry) t))
-      (should (equal (magit-review-file-entry-hash entry) "abc123"))
-      (should (equal (magit-review-file-entry-viewed-hunks entry)
-                     '("hunk1" "hunk2"))))
     (let ((c1 (car (magit-review-session-comments restored)))
           (c2 (cadr (magit-review-session-comments restored))))
       (should (eq (magit-review-comment-level c1) 'line))
@@ -126,9 +111,6 @@
     (magit-review-session-add-comment session comment)
     (should (= (length (magit-review-session-comments session)) 3))
     (should (eq (magit-review-session-comment session "c3") comment))
-    (should (= (length (magit-review-session-file-comments
-                        session "src/foo.el"))
-               2))
     (magit-review-session-remove-comment session "c3")
     (should-not (magit-review-session-comment session "c3"))
     (should (magit-review-session-dirty-p session))))

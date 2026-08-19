@@ -7,7 +7,7 @@
 ;; Translate point or the active region in a Magit diff buffer into a
 ;; stable comment anchor (file, side, line range), and translate a
 ;; stored anchor back into buffer positions after the buffer was
-;; rebuilt.  Also compute content hashes for viewed tracking.
+;; rebuilt.
 
 ;;; Code:
 
@@ -354,27 +354,6 @@ location plist with state `ok'."
           (when magit-review--session
             (magit-review--touch magit-review--session))
           (list :beg beg :end end :state 'ok))))))
-
-;;; Content hashing
-
-(defun magit-review-hunk-hash (hunk)
-  "Return the sha1 of HUNK's text, including its heading."
-  (secure-hash 'sha1
-               (buffer-substring-no-properties (oref hunk start)
-                                               (oref hunk end))))
-
-(defun magit-review-file-hash (file-section &optional hunk-hashes)
-  "Return the sha1 of FILE-SECTION's diff content.
-Return nil when the section body is not washed yet.  HUNK-HASHES,
-when given, are the precomputed `magit-review-hunk-hash' values
-of the section's hunks."
-  (unless (oref file-section washer)
-    (secure-hash 'sha1
-                 (apply #'concat
-                        (or hunk-hashes
-                            (mapcar #'magit-review-hunk-hash
-                                    (magit-review--hunk-sections
-                                     file-section)))))))
 
 (provide 'magit-review-anchor)
 ;;; magit-review-anchor.el ends here

@@ -4,9 +4,8 @@
 [![Emacs](https://img.shields.io/badge/Emacs-29.1%2B-7F5AB6?logo=gnu-emacs&logoColor=white)](https://www.gnu.org/software/emacs/)
 
 magit-review adds a code review layer to Magit diff buffers. Leave typed
-comments on lines, ranges, files, or the review as a whole; track which files
-and hunks you have already looked at; and export the finished review as
-Markdown structured for AI agents. It has the same goals as
+comments on lines, ranges, files, or the review as a whole, and export the
+finished review as Markdown structured for AI agents. It has the same goals as
 [tuicr](https://tuicr.dev/), but the review lives directly inside real
 `magit-diff` buffers, so staging, refreshing, and navigation keep working
 unchanged.
@@ -33,8 +32,6 @@ unchanged.
 
 - Line, range, file, and review-level comments with configurable types
   (issue, suggestion, question, note, praise).
-- Per-file and per-hunk viewed tracking, with staleness detection when the
-  diff content changed.
 - Persistent sessions keyed by repository and diff identity. A session
   survives new commits on the reviewed range, and reviews of uncommitted
   changes follow their changes into the commit automatically.
@@ -103,7 +100,6 @@ transient.
 | `e`       | Edit the comment at point                                       |
 | `t`       | Set the type of the comment at point                            |
 | `k`       | Delete the comment at point                                     |
-| `v` / `V` | Toggle file / hunk viewed                                       |
 | `n` / `p` | Next / previous comment                                         |
 | `l`       | List all comments (`RET` jumps to a comment)                    |
 | `x` / `X` | Export markdown to kill ring / to a buffer                      |

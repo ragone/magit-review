@@ -274,14 +274,6 @@
         (when (buffer-live-p diff-buffer)
           (kill-buffer diff-buffer))))))
 
-(ert-deftest magit-review-anchor-file-hashes-stable ()
-  (magit-review-test--with-repo
-    (magit-review-test--with-diff-buffer "HEAD~1..HEAD"
-      (let ((section (magit-review--file-section "src/foo.el")))
-        (should (equal (magit-review-file-hash section)
-                       (magit-review-file-hash section)))
-        (should (magit-review-file-hash section))))))
-
 (ert-deftest magit-review-render-decorate-and-refresh ()
   (magit-review-test--with-repo
     (magit-review-test--with-diff-buffer "HEAD~1..HEAD"
@@ -320,13 +312,7 @@
               (this-command 'next-line))
           (setq magit-review--pre-command-line before)
           (magit-review--post-command)
-          (should (= (line-beginning-position) before)))
-        ;; Viewed toggle stores a hash and renders an annotation.
-        (magit-review-test--goto "src/foo.el")
-        (magit-review-toggle-file-viewed)
-        (let ((entry (magit-review-session-file-entry session "src/foo.el")))
-          (should (magit-review-file-entry-viewed entry))
-          (should (magit-review-file-entry-hash entry)))))))
+          (should (= (line-beginning-position) before)))))))
 
 (provide 'magit-review-anchor-test)
 ;;; magit-review-anchor-test.el ends here

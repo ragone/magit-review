@@ -4,7 +4,7 @@
 
 ;;; Commentary:
 
-;; Data model (sessions, file entries, comments), comment types,
+;; Data model (sessions, comments), comment types,
 ;; faces, the JSON session store, and session keying derived from
 ;; the identity of a Magit diff buffer.
 
@@ -161,18 +161,10 @@ Fall back to a generic entry when TYPE is not configured."
   spec        ; plist, see `magit-review--diff-spec'
   range-oids  ; string or nil, metadata only, never part of the key
   notes       ; string or nil, review-level summary
-  files       ; hash table, path -> magit-review-file-entry
   comments    ; list of magit-review-comment, insertion order
   created-at
   updated-at
   dirty-p)    ; not serialized
-
-(cl-defstruct (magit-review-file-entry
-               (:constructor magit-review-file-entry-create)
-               (:copier nil))
-  viewed        ; boolean
-  hash          ; sha1 of the file's diff content when viewed was set
-  viewed-hunks) ; list of hunk sha1 strings
 
 (cl-defstruct (magit-review-comment
                (:constructor magit-review-comment-create)
@@ -332,52 +324,31 @@ one session covers the uncommitted work of a repository."
 
 (defun magit-review--session-to-json (session)
   "Serialize SESSION to a JSON string."
-  (let (files)
-    (maphash (lambda (path entry)
-               (push `((path . ,path)
-                       (viewed . ,(if (magit-review-file-entry-viewed entry)
-                                      t
-                                    :false))
-                       (hash . ,(or (magit-review-file-entry-hash entry) :null))
-                       (viewed-hunks
-                        . ,(vconcat (magit-review-file-entry-viewed-hunks entry))))
-                     files))
-             (magit-review-session-files session))
-    (json-serialize
-     `((version    . 1)
-       (repo       . ,(magit-review-session-repo session))
-       (spec       . ,(magit-review--spec-to-alist
-                       (magit-review-session-spec session)))
-       (range-oids . ,(or (magit-review-session-range-oids session) :null))
-       (notes      . ,(or (magit-review-session-notes session) :null))
-       (created-at . ,(magit-review-session-created-at session))
-       (updated-at . ,(magit-review-session-updated-at session))
-       (files      . ,(vconcat (nreverse files)))
-       (comments   . ,(vconcat (mapcar #'magit-review--comment-to-alist
-                                       (magit-review-session-comments session))))))))
+  (json-serialize
+   `((version    . 1)
+     (repo       . ,(magit-review-session-repo session))
+     (spec       . ,(magit-review--spec-to-alist
+                     (magit-review-session-spec session)))
+     (range-oids . ,(or (magit-review-session-range-oids session) :null))
+     (notes      . ,(or (magit-review-session-notes session) :null))
+     (created-at . ,(magit-review-session-created-at session))
+     (updated-at . ,(magit-review-session-updated-at session))
+     (comments   . ,(vconcat (mapcar #'magit-review--comment-to-alist
+                                     (magit-review-session-comments session)))))))
 
 (defun magit-review--session-from-json (key string)
   "Deserialize STRING into a session struct with KEY."
-  (let* ((data (json-parse-string string
-                                  :object-type 'alist
-                                  :array-type 'list
-                                  :null-object nil
-                                  :false-object nil))
-         (files (make-hash-table :test #'equal)))
-    (dolist (entry (alist-get 'files data))
-      (puthash (alist-get 'path entry)
-               (magit-review-file-entry-create
-                :viewed (alist-get 'viewed entry)
-                :hash (alist-get 'hash entry)
-                :viewed-hunks (alist-get 'viewed-hunks entry))
-               files))
+  (let ((data (json-parse-string string
+                                 :object-type 'alist
+                                 :array-type 'list
+                                 :null-object nil
+                                 :false-object nil)))
     (magit-review-session-create
      :key key
      :repo (alist-get 'repo data)
      :spec (magit-review--spec-from-alist (alist-get 'spec data))
      :range-oids (alist-get 'range-oids data)
      :notes (alist-get 'notes data)
-     :files files
      :comments (mapcar #'magit-review--comment-from-alist
                        (alist-get 'comments data))
      :created-at (alist-get 'created-at data)
@@ -422,7 +393,6 @@ RANGE-OIDS seeds the metadata slot of a newly created session."
                     :repo (abbreviate-file-name toplevel)
                     :spec spec
                     :range-oids range-oids
-                    :files (make-hash-table :test #'equal)
                     :comments nil
                     :created-at now
                     :updated-at now)
@@ -490,29 +460,6 @@ RANGE-OIDS seeds the metadata slot of a newly created session."
   "Return the comment with ID in SESSION, or nil."
   (cl-find id (magit-review-session-comments session)
            :key #'magit-review-comment-id :test #'equal))
-
-(defun magit-review-session-file-entry (session path &optional create)
-  "Return the file entry for PATH in SESSION.
-When CREATE is non-nil, create a missing entry."
-  (or (gethash path (magit-review-session-files session))
-      (and create
-           (puthash path (magit-review-file-entry-create)
-                    (magit-review-session-files session)))))
-
-(defun magit-review-session-file-comments (session path)
-  "Return SESSION's comments on PATH, in insertion order."
-  (cl-remove-if-not (lambda (comment)
-                      (equal (magit-review-comment-file comment) path))
-                    (magit-review-session-comments session)))
-
-(defun magit-review-session-viewed-count (session)
-  "Return the number of files marked viewed in SESSION."
-  (let ((count 0))
-    (maphash (lambda (_path entry)
-               (when (magit-review-file-entry-viewed entry)
-                 (cl-incf count)))
-             (magit-review-session-files session))
-    count))
 
 (provide 'magit-review-core)
 ;;; magit-review-core.el ends here
