@@ -50,12 +50,20 @@ OLD-FILE is an alternative path to match, see
 `magit-review--file-section-candidates'."
   (car (magit-review--file-section-candidates file old-file)))
 
+(defun magit-review--meta-hunk-p (section)
+  "Return non-nil when SECTION is a pseudo-hunk.
+Magit inserts hunk sections whose value is (chmod) or (rename)
+for mode-change and rename lines; they have no diff body.  Real
+hunks carry (ABOUT RANGE...).  Same as `magit--meta-hunk-p',
+which only exists in Magit 4.6 and later."
+  (not (cdr (oref section value))))
+
 (defun magit-review--hunk-sections (file-section)
   "Return the real hunk children of FILE-SECTION.
 Exclude pseudo-hunks and combined hunks."
   (cl-remove-if-not (lambda (section)
                       (and (magit-section-match 'hunk section)
-                           (not (magit--meta-hunk-p section))
+                           (not (magit-review--meta-hunk-p section))
                            (not (oref section combined))))
                     (oref file-section children)))
 
@@ -73,7 +81,7 @@ user actions; rendering must never force a wash."
   "Return non-nil if POS is inside the body of hunk SECTION."
   (and section
        (magit-section-match 'hunk section)
-       (not (magit--meta-hunk-p section))
+       (not (magit-review--meta-hunk-p section))
        (oref section content)
        (>= pos (oref section content))))
 

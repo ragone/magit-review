@@ -53,7 +53,7 @@ When CREATE is non-nil, create a missing session."
                    (user-error "Not a Magit diff buffer")))
          (key (magit-review--session-key toplevel spec))
          (session (magit-review-session-load key))
-         (oids (bound-and-true-p magit-buffer-diff-range-oids)))
+         (oids (or magit-buffer-diff-range-oids magit-buffer-revision-oid)))
     (cond
      (session
       (when (and oids

@@ -1,4 +1,9 @@
-STRAIGHT := $(HOME)/.config/emacs/.local/straight/build-30.2
+STRAIGHT ?= $(firstword $(wildcard \
+  $(HOME)/.config/emacs/.local/straight/build-* \
+  $(HOME)/.emacs.d/.local/straight/build-*))
+ifeq ($(STRAIGHT),)
+$(error Cannot find a straight.el build directory; set STRAIGHT=/path/to/straight/build-NN.N)
+endif
 DEPS := compat cond-let dash llama magit magit-section seq transient with-editor
 LOAD := -L . -L test $(foreach d,$(DEPS),-L $(STRAIGHT)/$(d))
 EMACS ?= emacs

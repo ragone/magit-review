@@ -13,6 +13,23 @@
 (require 'cl-lib)
 (require 'magit)
 
+;;; Magit compatibility
+
+;; Magit 4.6 renamed the buffer-local variables this package reads.
+;; The old names of `magit-buffer-diff-typearg',
+;; `magit-buffer-diff-range-oids', and `magit-buffer-revision-oid'
+;; survive there as obsolete aliases, but `magit-buffer-range' got no
+;; forward alias, so on an older Magit define aliases for all of them.
+(defvar magit-buffer-diff-range)
+(defvar magit-buffer-diff-range-oids)
+(defvar magit-buffer-diff-typearg)
+(defvar magit-buffer-revision-oid)
+(unless (boundp 'magit-buffer-diff-range)
+  (defvaralias 'magit-buffer-diff-range 'magit-buffer-range)
+  (defvaralias 'magit-buffer-diff-range-oids 'magit-buffer-range-hashed)
+  (defvaralias 'magit-buffer-diff-typearg 'magit-buffer-typearg)
+  (defvaralias 'magit-buffer-revision-oid 'magit-buffer-revision-hash))
+
 ;;; Group, options, faces
 
 (defgroup magit-review nil
