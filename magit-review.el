@@ -462,56 +462,6 @@ With prefix ARG, choose the comment type first."
       (magit-review-mode -1)
       (message "Review session deleted"))))
 
-;;;###autoload
-(defun magit-review-migrate (rev)
-  "Move this buffer's review session onto commit REV.
-Use this after committing reviewed uncommitted changes: the
-worktree diff is empty afterwards, but the same anchors resolve
-in the commit's diff, so the comments follow the work into the
-commit.  Comments, summary, and viewed state merge into the
-session for REV, the source session is deleted, and the commit's
-revision buffer opens with the review enabled."
-  (interactive
-   (list (magit-read-branch-or-commit "Migrate review to commit" "HEAD")))
-  (let* ((source (or magit-review--session
-                     (user-error "No review session in this buffer")))
-         (oid (or (magit-rev-verify rev)
-                  (user-error "Not a valid commit: %s" rev)))
-         (toplevel (magit-toplevel))
-         (spec (list :kind 'revision :rev oid))
-         (key (magit-review--session-key toplevel spec)))
-    (when (equal key (magit-review-session-key source))
-      (user-error "The session already belongs to %s" rev))
-    (let ((target (or (magit-review-session-load key)
-                      (let ((session (magit-review-session-create
-                                      :key key
-                                      :repo (abbreviate-file-name toplevel)
-                                      :spec spec
-                                      :files (make-hash-table :test #'equal)
-                                      :comments nil
-                                      :created-at (magit-review--timestamp)
-                                      :updated-at (magit-review--timestamp))))
-                        (puthash key session magit-review--sessions)
-                        session))))
-      (setf (magit-review-session-comments target)
-            (nconc (magit-review-session-comments target)
-                   (magit-review-session-comments source)))
-      (when-let* ((notes (magit-review-session-notes source)))
-        (setf (magit-review-session-notes target)
-              (if (magit-review-session-notes target)
-                  (concat (magit-review-session-notes target) "\n\n" notes)
-                notes)))
-      (maphash (lambda (path entry)
-                 (puthash path entry (magit-review-session-files target)))
-               (magit-review-session-files source))
-      (magit-review--touch target)
-      (magit-review-session-save target)
-      (magit-review-session-delete source)
-      (setq magit-review--session nil)
-      (magit-review-mode -1)
-      (magit-show-commit oid)
-      (message "Review migrated to %s" (magit-rev-abbrev oid)))))
-
 ;;; Comments list buffer
 
 (defvar-local magit-review--list-session nil)
@@ -751,7 +701,6 @@ revision buffer opens with the review enabled."
    ["Session"
     ("x" "Export to kill-ring" magit-review-export)
     ("X" "Export to buffer" magit-review-export-to-buffer)
-    ("m" "Migrate to commit" magit-review-migrate)
     ("s" "All sessions" magit-review-sessions)
     ("D" "Delete session" magit-review-delete-session)]])
 

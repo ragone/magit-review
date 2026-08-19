@@ -274,48 +274,6 @@
         (when (buffer-live-p diff-buffer)
           (kill-buffer diff-buffer))))))
 
-(ert-deftest magit-review-migrate-worktree-to-commit ()
-  ;; Review an unstaged change, commit it, migrate the session onto
-  ;; the new commit, and check that the comment resolves there.
-  (magit-review-test--with-repo
-    (write-region (concat "line1\nline2\nline3\nline4-changed\nline5\n"
-                          "line6\nnew-line\nline7\nline8\ntail-marker\n")
-                  nil "src/foo.el" nil 'silent)
-    (magit-diff-unstaged)
-    (let ((diff-buffer (magit-get-mode-buffer 'magit-diff-mode))
-          rev-buffer)
-      (with-current-buffer diff-buffer
-        (magit-review-mode 1)
-        (magit-review-test--goto "+tail-marker")
-        (magit-review-session-add-comment
-         magit-review--session
-         (magit-review-test--make-comment
-          (magit-review-anchor-at-point) "follow me" 'issue))
-        (magit-review-test--git "add" "-A")
-        (magit-review-test--git "commit" "-m" "reviewed work")
-        ;; `magit-review-migrate' pops the revision buffer, which
-        ;; stays current for the rest of this body.
-        (magit-review-migrate "HEAD")
-        (setq rev-buffer (current-buffer)))
-      (should-not (buffer-local-value 'magit-review--session diff-buffer))
-      (unwind-protect
-          (with-current-buffer rev-buffer
-            (should (derived-mode-p 'magit-revision-mode))
-            (unless magit-review-mode
-              (magit-review-mode 1))
-            (let ((comments (magit-review-session-comments
-                             magit-review--session)))
-              (should (= (length comments) 1))
-              (let ((location (magit-review-locate-comment (car comments))))
-                (should location)
-                (should (eq (plist-get location :state) 'ok)))))
-        (when (buffer-live-p diff-buffer)
-          (kill-buffer diff-buffer))
-        (when (buffer-live-p rev-buffer)
-          (kill-buffer rev-buffer))))
-    ;; The worktree session is gone.
-    (should (= (length (magit-review--all-sessions)) 1))))
-
 (ert-deftest magit-review-anchor-file-hashes-stable ()
   (magit-review-test--with-repo
     (magit-review-test--with-diff-buffer "HEAD~1..HEAD"
